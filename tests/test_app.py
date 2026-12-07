@@ -81,7 +81,7 @@ def test_websocket_receives_live_events_and_presence(client):
     with client.websocket_connect("/ws?device_id=phone&name=Phone") as ws:
         presence = ws.receive_json()
         assert presence["type"] == "presence"
-        assert presence["devices"] == [{"id": "phone", "name": "Phone"}]
+        assert presence["devices"] == [{"id": "phone", "name": "Phone", "address": "testclient"}]
 
         card = post(client, "live!").json()
         msg = ws.receive_json()
@@ -91,7 +91,7 @@ def test_websocket_receives_live_events_and_presence(client):
         assert ws.receive_json() == {"type": "card.deleted", "id": card["id"]}
 
         ws.send_json({"type": "rename", "name": "My Phone"})
-        assert ws.receive_json()["devices"] == [{"id": "phone", "name": "My Phone"}]
+        assert ws.receive_json()["devices"] == [{"id": "phone", "name": "My Phone", "address": "testclient"}]
 
         ws.send_json({"type": "ping"})
         assert ws.receive_json() == {"type": "pong"}

@@ -657,7 +657,16 @@
       av.className = "avatar sm";
       paintAvatar(av, d.id, d.name);
       const name = document.createElement("span");
-      name.textContent = d.name;
+      name.className = "who-col";
+      const nm = document.createElement("span");
+      nm.textContent = d.name;
+      name.append(nm);
+      if (d.address) {
+        // Tells apart devices with the same name, e.g. one browser via localhost and one via the LAN address.
+        const addr = document.createElement("small");
+        addr.textContent = d.address;
+        name.append(addr);
+      }
       row.append(av, name);
       if (d.id === device.id) {
         const you = document.createElement("span");

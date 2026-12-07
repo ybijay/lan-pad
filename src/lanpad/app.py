@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import hmac
 import io
 import mimetypes
@@ -35,6 +36,7 @@ MAX_PAD_NAME_CHARS = 40
 JOIN_COOKIE = "lanpad_join"
 OPEN_API_PATHS = {"/api/info", "/api/join"}
 MAX_QR_CHARS = 512
+REAP_EVERY = 15.0  # seconds between checks for silent devices
 _ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 
 STATIC_DIR = Path(str(resources.files("lanpad") / "static"))
@@ -166,10 +168,21 @@ def create_app(
         limiter.fail(key)
         raise HTTPException(403, "Wrong PIN")
 
+    async def reaper() -> None:
+        while True:
+            await asyncio.sleep(REAP_EVERY)
+            await hub.reap()
+            if hub.changed:
+                await hub.broadcast_presence()
+
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
-        yield
-        store.close()
+        task = asyncio.create_task(reaper())
+        try:
+            yield
+        finally:
+            task.cancel()
+            store.close()
 
     app = FastAPI(title="LAN Pad", version=__version__, docs_url=None, redoc_url=None, lifespan=lifespan)
     app.state.store = store
@@ -421,12 +434,15 @@ def create_app(
             await ws.close(code=1008)
             return
         await ws.accept()
-        client = Client(ws=ws, device_id=device_id, name=clean_name(name))
+        client = Client(
+            ws=ws, device_id=device_id, name=clean_name(name), address=ws.client.host if ws.client else ""
+        )
         hub.add(client)
         await hub.broadcast_presence()
         try:
             while True:
                 msg = await ws.receive_json()
+                hub.seen(client)
                 if not isinstance(msg, dict):
                     continue
                 kind = msg.get("type")
