@@ -47,18 +47,61 @@ def dependencies() -> list[str]:
     return re.findall(r'"([^"]+)"', block.group(1))
 
 
+PIP_INDEX = "https://pypi.org/pypi/pip/json"
+
+
+def has_pip() -> bool:
+    return subprocess.call(
+        [str(venv_python()), "-c", "import pip"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
+    ) == 0
+
+
+def bootstrap_pip() -> None:
+    """Install pip into the environment from its wheel on PyPI (pip can run from its own wheel)."""
+    import json
+    import urllib.request
+
+    with urllib.request.urlopen(PIP_INDEX, timeout=60) as resp:
+        files = json.load(resp)["urls"]
+    wheel = next(f for f in files if f["filename"].endswith(".whl"))
+    path = VENV / wheel["filename"]
+    with urllib.request.urlopen(wheel["url"], timeout=120) as resp:
+        data = resp.read()
+    if hashlib.sha256(data).hexdigest() != wheel["digests"]["sha256"]:
+        raise RuntimeError("downloaded pip did not match its checksum")
+    path.write_bytes(data)
+    try:
+        cmd = [str(venv_python()), str(path / "pip"), "install", "-q", "--disable-pip-version-check", str(path)]
+        if subprocess.call(cmd) != 0:
+            raise RuntimeError("installing pip failed")
+    finally:
+        path.unlink(missing_ok=True)
+
+
 def make_venv() -> None:
+    import shutil
     import venv
 
     say(f"First run: setting up a private environment in {VENV.name}/ ...")
     try:
         venv.create(VENV, with_pip=True, clear=VENV.exists())
-    except Exception as exc:  # Debian/Ubuntu ship venv without ensurepip
+        return
+    except Exception as exc:
+        first_error = exc
+    # Debian and Ubuntu ship Python without `ensurepip` unless python3-venv is
+    # installed (which needs sudo). Make the environment without pip, then
+    # fetch pip from PyPI, so no system package or password is needed.
+    say("This Python has no built-in pip installer; fetching pip from PyPI instead ...")
+    try:
+        venv.create(VENV, with_pip=False, clear=True)
+        bootstrap_pip()
+    except Exception as exc:
+        shutil.rmtree(VENV, ignore_errors=True)  # start clean next time
         hint = ""
         if sys.platform.startswith("linux"):
             ver = f"{sys.version_info.major}.{sys.version_info.minor}"
-            hint = f"\n  On Ubuntu/Debian, run: sudo apt install python3-venv  (or python{ver}-venv)"
-        sys.exit(f"[lanpad] Couldn't create the environment: {exc}{hint}")
+            hint = f"\n  On Ubuntu/Debian you can instead run: sudo apt install python{ver}-venv"
+        sys.exit(f"[lanpad] Couldn't create the environment: {first_error}; then: {exc}{hint}")
 
 
 def install(deps: list[str], digest: str) -> None:
@@ -76,7 +119,7 @@ def main() -> int:
 
     deps = dependencies()
     digest = hashlib.sha256("\n".join(deps).encode()).hexdigest()
-    if not venv_python().exists():
+    if not venv_python().exists() or not has_pip():
         make_venv()
     if not STAMP.exists() or STAMP.read_text(encoding="utf-8").strip() != digest:
         install(deps, digest)

@@ -41,8 +41,8 @@ a minute). After that it starts in a second. Options go on the end, for
 example `py run.py --pin 2468`. To update, replace the folder with a newer
 download (or `git pull`) and run it again. To remove LAN Pad, delete the folder.
 
-On Ubuntu, if it says the environment can't be created, run
-`sudo apt install python3-venv` once.
+On Ubuntu and Debian, Python often comes without its built-in pip installer;
+`run.py` then fetches pip from PyPI by itself, so no `sudo` is needed.
 
 <details>
 <summary>Prefer a system-wide <code>lanpad</code> command?</summary>
