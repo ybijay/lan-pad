@@ -13,7 +13,14 @@
     <div class="brand">
       <span class="logo" aria-hidden="true"></span>
       <span class="brand-name">LAN Pad</span>
-      <span class="pad-chip" title="Current pad">Main</span>
+      <div class="pad-switch">
+        <button class="pad-chip" id="pad-btn" type="button" aria-haspopup="menu" aria-expanded="false" title="Switch pad">
+          <svg class="lock-ico" id="pad-lock" viewBox="0 0 24 24" hidden><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg>
+          <span id="pad-name">Main</span>
+          <svg class="caret" viewBox="0 0 24 24"><path d="M7 10l5 5 5-5"/></svg>
+        </button>
+        <div class="menu" id="pad-menu" role="menu" hidden></div>
+      </div>
     </div>
     <div class="topbar-right">
       <button class="presence" id="presence" type="button" aria-haspopup="true" aria-expanded="false" title="Connected devices">
@@ -42,6 +49,10 @@
           <svg viewBox="0 0 24 24"><path d="M20 11.5l-8.2 8.2a5 5 0 0 1-7.1-7.1l8.5-8.5a3.3 3.3 0 0 1 4.7 4.7l-8.5 8.5a1.7 1.7 0 0 1-2.4-2.4l7.8-7.8"/></svg>
         </button>
         <input type="file" id="file-input" multiple hidden>
+        <button type="button" class="icon lock-toggle" id="lock-btn" aria-pressed="false" title="Lock with a PIN">
+          <svg viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg>
+        </button>
+        <input class="lock-pin" id="lock-pin" type="password" inputmode="numeric" pattern="\d{4,8}" maxlength="8" placeholder="PIN" autocomplete="off" hidden aria-label="PIN for this card">
         <div class="kind-toggle" role="radiogroup" aria-label="Format">
           <button type="button" role="radio" data-kind="text" aria-checked="true">Text</button>
           <button type="button" role="radio" data-kind="markdown" aria-checked="false">Markdown</button>
@@ -71,6 +82,47 @@
   </div>
 
   <div class="toasts" id="toasts" aria-live="polite"></div>
+
+  <div class="join-screen" id="join-screen" hidden>
+    <form class="join-card" id="join-form" autocomplete="off">
+      <span class="logo big" aria-hidden="true"></span>
+      <h1>LAN Pad</h1>
+      <p>This LAN Pad needs a PIN to join. Ask the person running it. You only need to enter it once on this device.</p>
+      <input id="join-pin" type="password" inputmode="numeric" maxlength="8" placeholder="PIN" autocomplete="off" required>
+      <div class="form-error" id="join-error"></div>
+      <button class="primary wide" type="submit">Join</button>
+    </form>
+  </div>
+
+  <dialog id="pin-dialog">
+    <form method="dialog" id="pin-form" autocomplete="off">
+      <h3 id="pin-title">Enter PIN</h3>
+      <p id="pin-text"></p>
+      <input id="pin-input" type="password" inputmode="numeric" maxlength="8" placeholder="PIN" autocomplete="off" required>
+      <div class="form-error" id="pin-error"></div>
+      <div class="dialog-actions">
+        <button type="button" class="ghost" id="pin-cancel">Cancel</button>
+        <button class="primary" value="ok">Unlock</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="pad-dialog">
+    <form method="dialog" id="pad-form" autocomplete="off">
+      <h3 id="pad-dialog-title">New pad</h3>
+      <p id="pad-dialog-text">A pad is a separate space. Add a PIN to keep it private, then share the PIN only with the people you choose.</p>
+      <label class="field">Name<input id="pad-name-input" maxlength="40" required placeholder="e.g. Family"></label>
+      <label class="field"><span id="pad-pin-label">PIN (optional, 4 to 8 digits)</span><input id="pad-pin-input" type="password" inputmode="numeric" maxlength="8" autocomplete="new-password" placeholder="Leave empty for no PIN"></label>
+      <label class="check" id="pad-remove-pin-row" hidden><input type="checkbox" id="pad-remove-pin"> Remove the PIN</label>
+      <div class="form-error" id="pad-error"></div>
+      <div class="dialog-actions">
+        <button type="button" class="danger-link" id="pad-delete" hidden>Delete pad</button>
+        <span class="spacer"></span>
+        <button type="button" class="ghost" id="pad-cancel">Cancel</button>
+        <button class="primary" value="ok" id="pad-submit">Create</button>
+      </div>
+    </form>
+  </dialog>
 
   <dialog id="rename-dialog">
     <form method="dialog" id="rename-form">

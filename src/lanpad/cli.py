@@ -47,22 +47,28 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("--port", type=int, default=DEFAULT_PORT, help=f"port to listen on (default: {DEFAULT_PORT})")
     p.add_argument("--data-dir", type=Path, default=None, help="where cards and files are stored")
     p.add_argument("--max-size", type=int, default=1024, metavar="MB", help="largest file allowed, in MB (default: 1024)")
+    p.add_argument("--pin", default=None, help="master PIN (4 to 8 digits) every device must enter once to join")
     p.add_argument("--version", action="version", version=f"lanpad {__version__}")
     return p.parse_args(argv)
 
 
 def main(argv: list[str] | None = None) -> None:
     args = parse_args(argv)
+    from lanpad.security import PIN_RULE, valid_pin
+
+    if args.pin is not None and not valid_pin(args.pin):
+        raise SystemExit(f"lanpad: --pin: {PIN_RULE}")
     data_dir = args.data_dir or default_data_dir()
 
     import uvicorn
 
     from lanpad.app import create_app
 
-    app = create_app(data_dir, max_file_bytes=args.max_size * 1024 * 1024)
+    app = create_app(data_dir, max_file_bytes=args.max_size * 1024 * 1024, join_pin=args.pin)
 
     print(f"\n  LAN Pad {__version__}")
     print(f"  Data:  {data_dir}")
+    print(f"  Join:  {'PIN required' if args.pin else 'open to anyone on this network (use --pin to require one)'}")
     print(f"  Local: http://localhost:{args.port}")
     for ip in lan_addresses():
         print(f"  LAN:   http://{ip}:{args.port}")
