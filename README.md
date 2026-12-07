@@ -22,34 +22,42 @@ shows up everywhere at once.
 
 ## Run it
 
-You need Python 3.10 or newer on the host. Install it once with
-[pipx](https://pipx.pypa.io) (works the same on Windows, macOS and Ubuntu):
+All you need on the host is **Python 3.10 or newer**
+([python.org](https://www.python.org/downloads/); on Windows tick
+"Add python.exe to PATH" while installing). Nothing else to install.
+
+1. Download LAN Pad: on GitHub click **Code → Download ZIP** and unzip it, or
+   `git clone https://github.com/ybijay/lan-pad`.
+2. Open a terminal in that folder and run:
+
+   | System | Command |
+   | --- | --- |
+   | Windows | `py run.py` |
+   | macOS / Ubuntu | `python3 run.py` |
+
+The first run sets up a private environment in a `.venv` folder next to
+`run.py` and downloads LAN Pad's few dependencies (internet needed once, about
+a minute). After that it starts in a second. Options go on the end, for
+example `py run.py --pin 2468`. To update, replace the folder with a newer
+download (or `git pull`) and run it again. To remove LAN Pad, delete the folder.
+
+On Ubuntu, if it says the environment can't be created, run
+`sudo apt install python3-venv` once.
+
+<details>
+<summary>Prefer a system-wide <code>lanpad</code> command?</summary>
+
+Install it with [pipx](https://pipx.pypa.io):
 
 ```bash
 pipx install git+https://github.com/ybijay/lan-pad
 lanpad
 ```
 
-Or run it without installing, using [uv](https://docs.astral.sh/uv/):
+Update with `pipx upgrade lanpad`.
+</details>
 
-```bash
-uvx --from git+https://github.com/ybijay/lan-pad lanpad
-```
-
-To update later: `pipx upgrade lanpad`.
-
-Or from a clone:
-
-```bash
-git clone https://github.com/ybijay/lan-pad
-cd lan-pad
-python -m venv .venv
-# Windows: .venv\Scripts\activate    macOS/Linux: source .venv/bin/activate
-pip install -e .
-lanpad
-```
-
-`lanpad` prints the addresses to open and a QR code, for example:
+LAN Pad prints the addresses to open and a QR code, for example:
 
 ```
   LAN Pad 1.0.0
