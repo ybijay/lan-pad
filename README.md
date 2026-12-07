@@ -1,16 +1,19 @@
 # LAN Pad
 
-Share text between your devices on the local network, instantly. Run one small
-server on any Windows, macOS or Ubuntu machine, then open it in a browser on
-every other device. Anything you paste or type shows up everywhere at once.
+Share text, images and files between your devices on the local network,
+instantly. Run one small server on any Windows, macOS or Ubuntu machine, then
+open it in a browser on every other device. Anything you paste, type or drop
+shows up everywhere at once.
 
-> Status: milestone 1 of 4, the live text pad. Images and files, private pads
-> with PINs, and automatic discovery come next.
+> Status: milestone 2 of 4, text, images and files. Private pads with PINs and
+> automatic discovery come next.
 
 ## Features
 
 - **Instant sync.** New cards appear on every open browser in real time over a WebSocket.
 - **Text and Markdown.** Markdown is detected as you type and rendered on every device, with a toggle to see the raw text.
+- **Images and files.** Paste a screenshot, drop files anywhere on the page, or pick them with the paperclip. Images show inline; anything else (audio, video, archives, binaries) is shared as a download. Up to 1 GB per file by default, with upload progress.
+- **Auto-save.** Images and files from other devices save straight to your Downloads folder. Turn it off per device with the Auto-save switch.
 - **Paste anywhere.** Press Cmd+V or Ctrl+V anywhere on the page to share what is on your clipboard.
 - **One-click copy.** Copy any card back to the clipboard on another device.
 - **No install on clients.** Any modern browser works. No accounts, no cloud: everything stays on the host.
@@ -53,9 +56,10 @@ Open the LAN address in a browser on your other devices.
 | --- | --- | --- |
 | `--port` | `8765` | Port to listen on |
 | `--host` | `0.0.0.0` | Address to listen on |
-| `--data-dir` | see below | Where cards are stored |
+| `--data-dir` | see below | Where cards and files are stored |
+| `--max-size` | `1024` | Largest file allowed, in MB |
 
-Cards are kept until someone deletes them, in the standard data folder for each system:
+Cards and files are kept until someone deletes them, in the standard data folder for each system:
 
 | System | Data folder |
 | --- | --- |
@@ -63,10 +67,11 @@ Cards are kept until someone deletes them, in the standard data folder for each 
 | macOS | `~/Library/Application Support/LANPad` |
 | Ubuntu / Linux | `~/.local/share/lanpad` |
 
-### Firewall
+### Firewall and browser prompts
 
 - **Windows:** the first run asks whether to allow Python on private networks. Choose **Allow**.
 - **macOS:** if asked whether Python may accept incoming connections, choose **Allow**.
+- **Auto-save:** the first time a file arrives, the browser may ask once whether this site can download several files. Choose **Allow**.
 - **Ubuntu:** if `ufw` is enabled, run `sudo ufw allow 8765/tcp`.
 
 ## Security note

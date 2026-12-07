@@ -42,10 +42,11 @@ def lan_addresses() -> list[str]:
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
-    p = argparse.ArgumentParser(prog="lanpad", description="Share text between devices on your local network.")
+    p = argparse.ArgumentParser(prog="lanpad", description="Share text, images and files between devices on your local network.")
     p.add_argument("--host", default="0.0.0.0", help="address to listen on (default: all interfaces)")
     p.add_argument("--port", type=int, default=DEFAULT_PORT, help=f"port to listen on (default: {DEFAULT_PORT})")
-    p.add_argument("--data-dir", type=Path, default=None, help="where cards are stored")
+    p.add_argument("--data-dir", type=Path, default=None, help="where cards and files are stored")
+    p.add_argument("--max-size", type=int, default=1024, metavar="MB", help="largest file allowed, in MB (default: 1024)")
     p.add_argument("--version", action="version", version=f"lanpad {__version__}")
     return p.parse_args(argv)
 
@@ -58,7 +59,7 @@ def main(argv: list[str] | None = None) -> None:
 
     from lanpad.app import create_app
 
-    app = create_app(data_dir)
+    app = create_app(data_dir, max_file_bytes=args.max_size * 1024 * 1024)
 
     print(f"\n  LAN Pad {__version__}")
     print(f"  Data:  {data_dir}")

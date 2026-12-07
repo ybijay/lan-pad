@@ -22,6 +22,11 @@
         <span class="presence-label">online</span>
       </button>
       <div class="presence-list" id="presence-list" hidden></div>
+      <button class="autosave" id="autosave" type="button" role="switch" aria-checked="true" title="Save incoming images and files to Downloads automatically">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11M7 10l5 5 5-5M5 20h14"/></svg>
+        <span class="autosave-label">Auto-save</span>
+        <span class="switch" aria-hidden="true"></span>
+      </button>
       <button class="device-btn" id="device-btn" type="button" title="Rename this device">
         <span class="avatar sm" id="device-avatar"></span>
         <span id="device-name"></span>
@@ -31,8 +36,12 @@
 
   <main class="wrap">
     <form class="composer" id="composer" autocomplete="off">
-      <textarea id="input" rows="1" placeholder="Paste or type something to share…" spellcheck="true"></textarea>
+      <textarea id="input" rows="1" placeholder="Paste, type or drop something to share…" spellcheck="true"></textarea>
       <div class="composer-bar">
+        <button type="button" class="icon attach" id="attach" title="Share files">
+          <svg viewBox="0 0 24 24"><path d="M20 11.5l-8.2 8.2a5 5 0 0 1-7.1-7.1l8.5-8.5a3.3 3.3 0 0 1 4.7 4.7l-8.5 8.5a1.7 1.7 0 0 1-2.4-2.4l7.8-7.8"/></svg>
+        </button>
+        <input type="file" id="file-input" multiple hidden>
         <div class="kind-toggle" role="radiogroup" aria-label="Format">
           <button type="button" role="radio" data-kind="text" aria-checked="true">Text</button>
           <button type="button" role="radio" data-kind="markdown" aria-checked="false">Markdown</button>
@@ -52,6 +61,14 @@
       <p>Paste or type above. It shows up on every device on this pad instantly.</p>
     </div>
   </main>
+
+  <div class="drop-overlay" id="drop-overlay" hidden>
+    <div class="drop-target">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 16V4M7 9l5-5 5 5M5 20h14"/></svg>
+      <strong>Drop to share</strong>
+      <span>Every device on this pad gets it instantly</span>
+    </div>
+  </div>
 
   <div class="toasts" id="toasts" aria-live="polite"></div>
 
@@ -78,6 +95,9 @@
           <button type="button" class="icon raw-toggle" title="Show raw Markdown" hidden>
             <svg viewBox="0 0 24 24"><path d="M8 7l-5 5 5 5M16 7l5 5-5 5"/></svg>
           </button>
+          <a class="icon download" title="Download" hidden>
+            <svg viewBox="0 0 24 24"><path d="M12 4v11M7 10l5 5 5-5M5 20h14"/></svg>
+          </a>
           <button type="button" class="icon copy" title="Copy">
             <svg viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/></svg>
           </button>
