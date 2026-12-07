@@ -92,6 +92,28 @@ Cards and files are kept until someone deletes them, in the standard data folder
 - **Auto-save:** the first time a file arrives, the browser may ask once whether this site can download several files. Choose **Allow**.
 - **Ubuntu:** if `ufw` is enabled, run `sudo ufw allow 8765/tcp`.
 
+## Troubleshooting
+
+**"Site can't be reached" from another device**
+
+1. Check the port is reachable. From the other device run `nc -vz HOST_IP 8765` (macOS, Linux) or `Test-NetConnection HOST_IP -Port 8765` (Windows PowerShell).
+2. If that fails, open the port on the **host**:
+   - **Windows:** in Terminal (Admin) run
+     `New-NetFirewallRule -DisplayName "LAN Pad" -Direction Inbound -Protocol TCP -LocalPort 8765 -Action Allow -Profile Any`.
+     Windows blocks incoming connections on networks marked **Public**, even if you clicked Allow on the first-run prompt.
+   - **macOS:** System Settings → Network → Firewall → Options, set Python to **Allow incoming connections**.
+   - **Ubuntu:** `sudo ufw allow 8765/tcp`.
+3. If the port is reachable but the browser still fails on a **Mac**, give the browser network access: System Settings → Privacy & Security → **Local Network**, turn on your browser, then quit it (Cmd+Q) and reopen. Terminal has this permission already, which is why `nc` works and the browser doesn't.
+4. Type the full address with `http://`. LAN Pad doesn't use https.
+
+**Devices on different Wi-Fi networks**
+
+LAN Pad works across networks that can reach each other (for example a main and a second router), but `lanpad.local` only works within one network. Use the numbered address instead. If the port can't be opened, an SSH tunnel works too: `ssh -N -L 8765:localhost:8765 you@HOST_IP`, then open `http://localhost:8765`.
+
+**The same device shows up twice under "online"**
+
+Each browser keeps its own device identity, and so does each address. Opening the host as both `localhost` and its LAN address, or in two different browsers, counts as two devices. The online list shows each device's address so you can tell them apart. Devices that go to sleep drop off the list within about a minute.
+
 ## Security note
 
 LAN Pad is meant for a trusted home or office network.
