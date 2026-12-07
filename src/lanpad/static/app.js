@@ -111,6 +111,20 @@
     if (!ok) throw new Error("copy failed");
   }
 
+  function fmtSize(n) {
+    if (n < 1024) return `${n} B`;
+    const units = ["KB", "MB", "GB"];
+    let i = -1;
+    do { n /= 1024; i++; } while (n >= 1024 && i < units.length - 1);
+    return `${n < 10 ? n.toFixed(1) : Math.round(n)} ${units[i]}`;
+  }
+  function fileExt(name) {
+    const m = /\.([A-Za-z0-9]{1,5})$/.exec(name || "");
+    return m ? m[1] : "file";
+  }
+  const contentUrl = (card, download) =>
+    `/api/cards/${encodeURIComponent(card.id)}/content${download ? "?download=1" : ""}`;
+
   function toast(msg) {
     const el = document.createElement("div");
     el.className = "toast";
@@ -139,11 +153,55 @@
     when.textContent = relTime(card.created_at);
     when.title = absTime(card.created_at);
     when.dateTime = new Date(card.created_at * 1000).toISOString();
-    el.querySelector(".badge").textContent = card.kind === "markdown" ? "MD" : "Text";
+    el.querySelector(".badge").textContent =
+      { markdown: "MD", text: "Text", image: "Image", file: "File" }[card.kind] || card.kind;
 
     const body = el.querySelector(".card-body");
     const rawBtn = el.querySelector(".raw-toggle");
-    if (card.kind === "markdown") {
+    const isFile = card.kind === "image" || card.kind === "file";
+    if (isFile) {
+      el.querySelector(".copy").hidden = true;
+      const dl = el.querySelector(".download");
+      dl.hidden = false;
+      dl.href = contentUrl(card, true);
+      dl.download = card.file_name || "";
+    }
+    if (card.kind === "image") {
+      body.classList.add("image");
+      const link = document.createElement("a");
+      link.href = contentUrl(card, false);
+      link.target = "_blank";
+      link.rel = "noopener";
+      const img = document.createElement("img");
+      img.src = contentUrl(card, false);
+      img.alt = card.file_name || "Shared image";
+      img.loading = "lazy";
+      link.append(img);
+      const cap = document.createElement("div");
+      cap.className = "image-caption";
+      cap.textContent = `${card.file_name} · ${fmtSize(card.size)}`;
+      body.append(link, cap);
+    } else if (card.kind === "file") {
+      body.classList.add("file");
+      const row = document.createElement("a");
+      row.className = "file-row";
+      row.href = contentUrl(card, true);
+      row.download = card.file_name || "";
+      const icon = document.createElement("span");
+      icon.className = "file-icon";
+      icon.textContent = fileExt(card.file_name);
+      const meta = document.createElement("span");
+      meta.className = "file-meta";
+      const nm = document.createElement("span");
+      nm.className = "file-name";
+      nm.textContent = card.file_name;
+      const sz = document.createElement("span");
+      sz.className = "file-size";
+      sz.textContent = `${fmtSize(card.size)}${card.mime ? " · " + card.mime : ""}`;
+      meta.append(nm, sz);
+      row.append(icon, meta);
+      body.append(row);
+    } else if (card.kind === "markdown") {
       body.classList.add("md");
       body.innerHTML = renderMarkdown(card.text);
       rawBtn.hidden = false;
@@ -195,7 +253,7 @@
 
     // Collapse very long cards.
     requestAnimationFrame(() => {
-      if (body.scrollHeight > 420) {
+      if (!isFile && body.scrollHeight > 420) {
         body.classList.add("clamped");
         const more = document.createElement("button");
         more.type = "button";
@@ -314,8 +372,116 @@
     }
   });
 
+  // ---------- Files ----------
+  let maxFileBytes = 1024 ** 3;
+  fetch("/api/info").then((r) => r.json()).then((i) => { if (i.max_file_bytes) maxFileBytes = i.max_file_bytes; }).catch(() => {});
+
+  function uploadPlaceholder(file) {
+    const el = document.createElement("article");
+    el.className = "card uploading";
+    el.innerHTML = '<header class="card-head"><span class="avatar"></span><span class="who"></span><span class="when">uploading</span></header>' +
+      '<div class="file-row"><span class="file-icon"></span><span class="file-meta"><span class="file-name"></span><span class="file-size"></span></span></div>' +
+      '<div class="progress"><span></span></div><div class="upload-status"></div>';
+    paintAvatar(el.querySelector(".avatar"), device.id, device.name);
+    el.querySelector(".who").textContent = `${device.name} (you)`;
+    el.querySelector(".file-icon").textContent = fileExt(file.name);
+    el.querySelector(".file-name").textContent = file.name || "Pasted image";
+    el.querySelector(".file-size").textContent = fmtSize(file.size);
+    feed.prepend(el);
+    $("#empty").hidden = true;
+    return el;
+  }
+
+  function uploadFile(file) {
+    if (file.size > maxFileBytes) {
+      toast(`${file.name} is over the ${fmtSize(maxFileBytes)} limit`);
+      return;
+    }
+    const ph = uploadPlaceholder(file);
+    const bar = ph.querySelector(".progress > span");
+    const status = ph.querySelector(".upload-status");
+    const form = new FormData();
+    form.append("sender_id", device.id);
+    form.append("sender_name", device.name);
+    form.append("pad", PAD);
+    form.append("file", file, file.name || "pasted-image.png");
+    const xhr = new XMLHttpRequest();
+    xhr.open("POST", "/api/cards");
+    xhr.responseType = "json";
+    xhr.upload.addEventListener("progress", (e) => {
+      if (!e.lengthComputable) return;
+      const pct = Math.round((e.loaded / e.total) * 100);
+      bar.style.width = `${pct}%`;
+      status.textContent = `${pct}% · ${fmtSize(e.loaded)} of ${fmtSize(e.total)}`;
+    });
+    xhr.addEventListener("load", () => {
+      if (xhr.status === 201) {
+        ph.remove();
+        addCard(xhr.response, { fresh: true });
+      } else {
+        fail((xhr.response && xhr.response.detail) || `HTTP ${xhr.status}`);
+      }
+    });
+    xhr.addEventListener("error", () => fail("connection lost"));
+    function fail(why) {
+      ph.classList.add("failed");
+      status.textContent = `Upload failed: ${why}. Click to dismiss.`;
+      ph.addEventListener("click", () => { ph.remove(); updateEmpty(); }, { once: true });
+    }
+    xhr.send(form);
+  }
+  function uploadFiles(files) {
+    for (const f of files) uploadFile(f);
+  }
+
+  $("#attach").addEventListener("click", () => $("#file-input").click());
+  $("#file-input").addEventListener("change", (e) => {
+    uploadFiles([...e.target.files]);
+    e.target.value = "";
+  });
+
+  // Drop anywhere on the page.
+  const overlay = $("#drop-overlay");
+  let dragDepth = 0;
+  const hasFiles = (e) => e.dataTransfer && [...e.dataTransfer.types].includes("Files");
+  window.addEventListener("dragenter", (e) => {
+    if (!hasFiles(e)) return;
+    e.preventDefault();
+    dragDepth++;
+    overlay.hidden = false;
+  });
+  window.addEventListener("dragover", (e) => {
+    if (!hasFiles(e)) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = "copy";
+  });
+  window.addEventListener("dragleave", (e) => {
+    if (!hasFiles(e)) return;
+    if (--dragDepth <= 0) { dragDepth = 0; overlay.hidden = true; }
+  });
+  window.addEventListener("drop", (e) => {
+    if (!hasFiles(e)) return;
+    e.preventDefault();
+    dragDepth = 0;
+    overlay.hidden = true;
+    uploadFiles([...e.dataTransfer.files]);
+  });
+
   // Paste anywhere outside a text field shares straight away.
+  // Pasted files and screenshots are shared even from inside the text box.
+  document.addEventListener("paste", (e) => {
+    const cd = e.clipboardData;
+    const files = cd ? [...cd.files] : [];
+    // Rich text copied from Office or a web page can carry a picture of
+    // itself as well; in that case the text is what the user meant.
+    const richText = cd && cd.getData("text/plain").trim() && cd.types.includes("text/html");
+    if (files.length && !richText) {
+      e.preventDefault();
+      uploadFiles(files);
+    }
+  }, true);
   document.addEventListener("paste", async (e) => {
+    if (e.defaultPrevented) return;
     const t = e.target;
     if (t instanceof HTMLElement && (t.closest("textarea, input, [contenteditable]"))) return;
     const text = e.clipboardData && e.clipboardData.getData("text/plain");
@@ -388,6 +554,26 @@
   function paintTitle() { document.title = unread ? `(${unread}) LAN Pad` : "LAN Pad"; }
   document.addEventListener("visibilitychange", () => { if (!document.hidden) { unread = 0; paintTitle(); } });
 
+  // ---------- Auto-save incoming files ----------
+  const autosaveBtn = $("#autosave");
+  let autosave = localStorage.getItem("lanpad.autosave") !== "off";
+  function paintAutosave() { autosaveBtn.setAttribute("aria-checked", String(autosave)); }
+  paintAutosave();
+  autosaveBtn.addEventListener("click", () => {
+    autosave = !autosave;
+    localStorage.setItem("lanpad.autosave", autosave ? "on" : "off");
+    paintAutosave();
+    toast(autosave ? "Incoming files will save to Downloads" : "Auto-save is off");
+  });
+  function autoDownload(card) {
+    const a = document.createElement("a");
+    a.href = contentUrl(card, true);
+    a.download = card.file_name || "";
+    document.body.append(a);
+    a.click();
+    a.remove();
+  }
+
   // ---------- Live connection ----------
   let ws = null;
   let retry = 0;
@@ -409,7 +595,9 @@
         const mine = msg.card.sender_id === device.id;
         addCard(msg.card, { fresh: !mine });
         if (!mine) {
-          toast(`New from ${msg.card.sender_name}`);
+          const isFile = msg.card.kind === "image" || msg.card.kind === "file";
+          if (isFile && autosave) autoDownload(msg.card);
+          toast(isFile && autosave ? `Saved ${msg.card.file_name} from ${msg.card.sender_name}` : `New from ${msg.card.sender_name}`);
           if (document.hidden) { unread += 1; paintTitle(); }
         }
       } else if (msg.type === "card.deleted") {
