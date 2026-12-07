@@ -48,6 +48,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("--data-dir", type=Path, default=None, help="where cards and files are stored")
     p.add_argument("--max-size", type=int, default=1024, metavar="MB", help="largest file allowed, in MB (default: 1024)")
     p.add_argument("--pin", default=None, help="master PIN (4 to 8 digits) every device must enter once to join")
+    p.add_argument("--no-mdns", action="store_true", help="don't announce lanpad.local on the network")
+    p.add_argument("--no-qr", action="store_true", help="don't print a QR code in the terminal")
     p.add_argument("--version", action="version", version=f"lanpad {__version__}")
     return p.parse_args(argv)
 
@@ -63,19 +65,63 @@ def main(argv: list[str] | None = None) -> None:
     import uvicorn
 
     from lanpad.app import create_app
+    from lanpad.discovery import Announcer
 
-    app = create_app(data_dir, max_file_bytes=args.max_size * 1024 * 1024, join_pin=args.pin)
+    if args.host in ("0.0.0.0", ""):
+        addrs = lan_addresses()
+    elif args.host.startswith("127.") or args.host == "localhost":
+        addrs = []
+    else:
+        addrs = [args.host]
+    ip_urls = [f"http://{ip}:{args.port}" for ip in addrs]
+
+    announcer = None
+    if addrs and not args.no_mdns:
+        announcer = Announcer(args.port, addrs)
+        if not announcer.start():
+            announcer = None
+    name_url = announcer.url if announcer else None
+
+    app = create_app(
+        data_dir,
+        max_file_bytes=args.max_size * 1024 * 1024,
+        join_pin=args.pin,
+        share_urls=ip_urls,
+        name_url=name_url,
+    )
 
     print(f"\n  LAN Pad {__version__}")
     print(f"  Data:  {data_dir}")
     print(f"  Join:  {'PIN required' if args.pin else 'open to anyone on this network (use --pin to require one)'}")
     print(f"  Local: http://localhost:{args.port}")
-    for ip in lan_addresses():
-        print(f"  LAN:   http://{ip}:{args.port}")
-    print("\n  Open one of these addresses in a browser on any device. Press Ctrl+C to stop.\n")
+    if name_url:
+        print(f"  Name:  {name_url}")
+    for url in ip_urls:
+        print(f"  LAN:   {url}")
+    if not ip_urls:
+        print("  LAN:   none found. Is this machine connected to a network?")
+    else:
+        print("\n  Open one of these addresses in a browser on any device, or scan:")
+        if not args.no_qr:
+            print_qr(ip_urls[0])
+    print("  Press Ctrl+C to stop.\n")
 
-    uvicorn.run(app, host=args.host, port=args.port, log_level="warning")
+    try:
+        uvicorn.run(app, host=args.host, port=args.port, log_level="warning")
+    finally:
+        if announcer:
+            announcer.close()
 
+
+def print_qr(url: str) -> None:
+    """Print a QR code for `url`, if the terminal can show it."""
+    try:
+        import segno
+
+        segno.make(url, error="m").terminal(compact=True, border=2)
+    except (UnicodeEncodeError, OSError, ImportError):
+        # Old Windows consoles can't draw the block characters; the URL is printed above.
+        pass
 
 if __name__ == "__main__":
     main()

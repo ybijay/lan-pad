@@ -115,6 +115,18 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
 }
 .presence-list .row { display: flex; align-items: center; gap: 10px; padding: 8px 10px; border-radius: 8px; font-size: 14px; }
 .presence-list .row .you { margin-left: auto; color: var(--muted); font-size: 12px; }
+.icon-pill {
+  display: flex; align-items: center; gap: 6px; border: 1px solid var(--border); background: var(--surface);
+  padding: 6px 12px; border-radius: 99px; font-size: 13px; font-weight: 550; transition: border-color .15s;
+}
+.icon-pill svg { width: 15px; height: 15px; }
+.icon-pill:hover { border-color: var(--accent); }
+.qr-dialog { text-align: center; }
+.qr-dialog img { display: block; margin: 4px auto 12px; border-radius: 14px; border: 1px solid var(--border); background: #fff; }
+.qr-url { display: flex; align-items: center; justify-content: center; gap: 4px; }
+.qr-url code { font-family: var(--mono); font-size: 14px; background: var(--surface-2); padding: 6px 10px; border-radius: 8px; overflow-wrap: anywhere; }
+.qr-more { font-size: 13px; margin-top: 10px !important; }
+.qr-more code { font-family: var(--mono); }
 .autosave {
   display: flex; align-items: center; gap: 8px; border: 1px solid var(--border); background: var(--surface);
   padding: 6px 10px 6px 12px; border-radius: 99px; font-size: 13px; font-weight: 550; color: var(--muted);
@@ -127,7 +139,7 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
 .switch::after { content: ""; position: absolute; top: 2px; left: 2px; width: 12px; height: 12px; border-radius: 50%; background: #fff; transition: transform .15s; box-shadow: 0 1px 2px rgba(0,0,0,.25); }
 .autosave[aria-checked="true"] .switch { background: var(--accent); }
 .autosave[aria-checked="true"] .switch::after { transform: translateX(10px); }
-@media (max-width: 560px) { .presence-label, #device-name, .autosave-label { display: none; } }
+@media (max-width: 640px) { .presence-label, #device-name, .autosave-label, .qr-label { display: none; } }
 
 /* Layout */
 .wrap { max-width: 760px; margin: 0 auto; padding: 24px clamp(14px, 4vw, 24px) 80px; }

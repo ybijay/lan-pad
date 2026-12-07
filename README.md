@@ -5,9 +5,6 @@ instantly. Run one small server on any Windows, macOS or Ubuntu machine, then
 open it in a browser on every other device. Anything you paste, type or drop
 shows up everywhere at once.
 
-> Status: milestone 3 of 4: text, images, files, private pads and PINs.
-> Automatic discovery and a QR code come next.
-
 ## Features
 
 - **Instant sync.** New cards appear on every open browser in real time over a WebSocket.
@@ -19,17 +16,27 @@ shows up everywhere at once.
 - **Join PIN.** Start the host with `--pin` and every new device must enter that PIN once before it can use the pad.
 - **Paste anywhere.** Press Cmd+V or Ctrl+V anywhere on the page to share what is on your clipboard.
 - **One-click copy.** Copy any card back to the clipboard on another device.
+- **Easy to find.** The host announces itself as `lanpad.local`, prints a QR code in the terminal, and the **Connect** button shows a QR code in the page for phones and tablets.
 - **No install on clients.** Any modern browser works. No accounts, no cloud: everything stays on the host.
 - **Light and dark mode**, following your system setting.
 
 ## Run it
 
-You need Python 3.10 or newer on the host.
+You need Python 3.10 or newer on the host. Install it once with
+[pipx](https://pipx.pypa.io) (works the same on Windows, macOS and Ubuntu):
 
 ```bash
 pipx install git+https://github.com/ybijay/lan-pad
 lanpad
 ```
+
+Or run it without installing, using [uv](https://docs.astral.sh/uv/):
+
+```bash
+uvx --from git+https://github.com/ybijay/lan-pad lanpad
+```
+
+To update later: `pipx upgrade lanpad`.
 
 Or from a clone:
 
@@ -42,16 +49,21 @@ pip install -e .
 lanpad
 ```
 
-`lanpad` prints the addresses to open, for example:
+`lanpad` prints the addresses to open and a QR code, for example:
 
 ```
-  LAN Pad 0.1.0
+  LAN Pad 1.0.0
   Data:  /home/you/.local/share/lanpad
+  Join:  open to anyone on this network (use --pin to require one)
   Local: http://localhost:8765
+  Name:  http://lanpad.local:8765
   LAN:   http://192.168.1.20:8765
 ```
 
-Open the LAN address in a browser on your other devices.
+On your other devices, scan the QR code with the camera or open one of the
+addresses in a browser. `http://lanpad.local:8765` works on macOS, iOS, most
+Linux desktops and recent Windows 10 and 11. If it doesn't resolve on a device
+(some Android browsers), use the numbered LAN address instead.
 
 ### Options
 
@@ -62,6 +74,8 @@ Open the LAN address in a browser on your other devices.
 | `--data-dir` | see below | Where cards and files are stored |
 | `--max-size` | `1024` | Largest file allowed, in MB |
 | `--pin` | none | Join PIN (4 to 8 digits) every device enters once |
+| `--no-mdns` | off | Don't announce `lanpad.local` on the network |
+| `--no-qr` | off | Don't print a QR code in the terminal |
 
 Cards and files are kept until someone deletes them, in the standard data folder for each system:
 

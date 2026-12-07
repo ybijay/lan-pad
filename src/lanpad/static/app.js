@@ -991,6 +991,44 @@
     }
   });
 
+  // ---------- Connect another device (QR) ----------
+  let info = {};
+  function shareBase() {
+    const local = ["localhost", "127.0.0.1", "[::1]", "::1"].includes(location.hostname);
+    return local && info.share_urls && info.share_urls.length ? info.share_urls[0] : location.origin;
+  }
+  function shareLink() {
+    return `${shareBase()}/${PAD === MAIN ? "" : "#pad=" + PAD}`;
+  }
+  const qrDialog = $("#qr-dialog");
+  $("#qr-btn").addEventListener("click", () => {
+    const link = shareLink();
+    $("#qr-img").src = `/api/qr.svg?text=${encodeURIComponent(link)}`;
+    $("#qr-url").textContent = link;
+    const pad = currentPad();
+    $("#qr-text").textContent = pad.locked
+      ? `Scan with a phone camera to open “${pad.name}”. They still need the pad's PIN, which you share separately.`
+      : "Scan with a phone camera, or type the address into any browser on the same network.";
+    const more = $("#qr-more");
+    const others = [...(info.share_urls || []).slice(1)];
+    if (info.name_url) others.unshift(info.name_url);
+    more.hidden = others.length === 0;
+    more.textContent = "";
+    if (others.length) {
+      more.append("Also works: ");
+      others.forEach((u, i) => {
+        const c = document.createElement("code");
+        c.textContent = u;
+        more.append(c, i < others.length - 1 ? ", " : "");
+      });
+    }
+    qrDialog.showModal();
+  });
+  $("#qr-close").addEventListener("click", () => qrDialog.close());
+  $("#qr-copy").addEventListener("click", async () => {
+    try { await copyText($("#qr-url").textContent); toast("Address copied"); } catch { toast("Couldn't copy"); }
+  });
+
   // ---------- Join screen (master PIN) ----------
   function showJoin() {
     $("#join-screen").hidden = false;
@@ -1010,8 +1048,9 @@
     }
   });
   async function checkJoin() {
-    const info = await fetch("/api/info").then((r) => r.json()).catch(() => null);
-    if (info && info.join_required && !info.joined) { showJoin(); return false; }
+    const got = await fetch("/api/info").then((r) => r.json()).catch(() => null);
+    if (got) info = got;
+    if (got && got.join_required && !got.joined) { showJoin(); return false; }
     return true;
   }
 
