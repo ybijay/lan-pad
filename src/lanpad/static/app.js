@@ -3,7 +3,46 @@
   "use strict";
 
   const $ = (sel) => document.querySelector(sel);
-  const PAD = "main";
+  const MAIN = "main";
+
+  // ---------- Saved access tokens ----------
+  function jsonStore(storage, key) {
+    let data = {};
+    try { data = JSON.parse(storage.getItem(key) || "{}") || {}; } catch { /* ignore */ }
+    return {
+      get: (id) => data[id],
+      set(id, value) { data[id] = value; storage.setItem(key, JSON.stringify(data)); },
+      drop(id) { delete data[id]; storage.setItem(key, JSON.stringify(data)); },
+    };
+  }
+  const padTokens = jsonStore(localStorage, "lanpad.padTokens");
+  const padOwners = jsonStore(localStorage, "lanpad.padOwners");
+  const cardTokens = jsonStore(sessionStorage, "lanpad.cardTokens"); // until the tab closes
+  const cardOwners = jsonStore(localStorage, "lanpad.cardOwners");
+
+  let PAD = (/[#&]pad=([A-Za-z0-9_-]+)/.exec(location.hash) || [])[1] || localStorage.getItem("lanpad.pad") || MAIN;
+  let pads = [{ id: MAIN, name: "Main", locked: false }];
+  const padAccess = (id = PAD) => padOwners.get(id) || padTokens.get(id);
+  const cardAccess = (id) => cardTokens.get(id) || cardOwners.get(id);
+
+  class ApiError extends Error {
+    constructor(status, detail) { super(detail || `HTTP ${status}`); this.status = status; }
+  }
+  async function api(path, { method = "GET", form = null, headers = {}, pad = PAD } = {}) {
+    const h = { ...headers };
+    const t = padAccess(pad);
+    if (t) h["X-Pad-Token"] = t;
+    const res = await fetch(path, { method, body: form, headers: h });
+    if (res.status === 401) { showJoin(); throw new ApiError(401, "Join PIN required"); }
+    const data = res.status === 204 ? null : await res.json().catch(() => null);
+    if (!res.ok) throw new ApiError(res.status, data && data.detail);
+    return data;
+  }
+  function formOf(fields) {
+    const f = new FormData();
+    for (const [k, v] of Object.entries(fields)) if (v !== undefined && v !== null) f.append(k, v);
+    return f;
+  }
 
   // ---------- Device identity ----------
   function defaultDeviceName() {
@@ -122,8 +161,18 @@
     const m = /\.([A-Za-z0-9]{1,5})$/.exec(name || "");
     return m ? m[1] : "file";
   }
-  const contentUrl = (card, download) =>
-    `/api/cards/${encodeURIComponent(card.id)}/content${download ? "?download=1" : ""}`;
+  function contentUrl(card, download) {
+    const q = new URLSearchParams();
+    if (download) q.set("download", "1");
+    const pt = padAccess(card.pad_id);
+    if (pt) q.set("pt", pt);
+    const ct = cardAccess(card.id);
+    if (card.locked && ct) q.set("ct", ct);
+    const qs = q.toString();
+    return `/api/cards/${encodeURIComponent(card.id)}/content${qs ? "?" + qs : ""}`;
+  }
+  const LOCK_SVG = '<svg viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg>';
+  const isRedacted = (card) => card.locked && card.text == null && card.file_name == null;
 
   function toast(msg) {
     const el = document.createElement("div");
@@ -159,14 +208,46 @@
     const body = el.querySelector(".card-body");
     const rawBtn = el.querySelector(".raw-toggle");
     const isFile = card.kind === "image" || card.kind === "file";
-    if (isFile) {
+    const redacted = isRedacted(card);
+    if (card.locked) {
+      const badge = el.querySelector(".badge");
+      badge.classList.add("lock");
+      badge.innerHTML = LOCK_SVG;
+      badge.append(redacted ? "Locked" : "Unlocked");
+      badge.title = redacted ? "Locked with a PIN" : "Locked with a PIN; visible to you";
+    }
+    if (redacted) {
+      el.dataset.redacted = "1";
+      el.querySelector(".copy").hidden = true;
+      body.innerHTML = `<div class="locked-body"><span class="lock-art">${LOCK_SVG}</span>` +
+        '<span class="lock-msg"></span><form><input type="password" inputmode="numeric" maxlength="8" placeholder="PIN" aria-label="PIN" required><button>Unlock</button></form></div>';
+      body.querySelector(".lock-msg").textContent = `${card.sender_name} locked this ${card.kind === "image" ? "image" : card.kind === "file" ? "file" : "note"} with a PIN.`;
+      const form = body.querySelector("form");
+      const pinInput = form.querySelector("input");
+      form.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        try {
+          await unlockCard(card, { pin: pinInput.value });
+        } catch (err) {
+          pinInput.value = "";
+          form.classList.remove("shake"); void form.offsetWidth; form.classList.add("shake");
+          toast(err.message);
+        }
+      });
+      if (cardAccess(card.id)) {
+        // We unlocked or created it before: open it without asking again.
+        queueMicrotask(() => unlockCard(card, {}).catch(() => {}));
+      }
+    } else if (isFile) {
       el.querySelector(".copy").hidden = true;
       const dl = el.querySelector(".download");
       dl.hidden = false;
       dl.href = contentUrl(card, true);
       dl.download = card.file_name || "";
     }
-    if (card.kind === "image") {
+    if (redacted) {
+      // The locked placeholder is already in place.
+    } else if (card.kind === "image") {
       body.classList.add("image");
       const link = document.createElement("a");
       link.href = contentUrl(card, false);
@@ -246,14 +327,23 @@
         return;
       }
       clearTimeout(armTimer);
-      const res = await fetch(`/api/cards/${encodeURIComponent(card.id)}`, { method: "DELETE" });
-      if (!res.ok && res.status !== 404) toast("Couldn't delete that card.");
-      else removeCard(card.id);
+      const headers = {};
+      if (cardTokens.get(card.id)) headers["X-Card-Token"] = cardTokens.get(card.id);
+      if (cardOwners.get(card.id)) headers["X-Owner-Token"] = cardOwners.get(card.id);
+      try {
+        await api(`/api/cards/${encodeURIComponent(card.id)}`, { method: "DELETE", headers, pad: card.pad_id });
+        removeCard(card.id);
+      } catch (err) {
+        if (err.status === 404) removeCard(card.id);
+        else toast(err.status === 403 ? "Unlock this card with its PIN first." : "Couldn't delete that card.");
+        delBtn.classList.remove("armed");
+        delBtn.innerHTML = delIcon;
+      }
     });
 
     // Collapse very long cards.
     requestAnimationFrame(() => {
-      if (!isFile && body.scrollHeight > 420) {
+      if (!isFile && !redacted && body.scrollHeight > 420) {
         body.classList.add("clamped");
         const more = document.createElement("button");
         more.type = "button";
@@ -269,8 +359,33 @@
     return el;
   }
 
+  async function unlockCard(card, { pin }) {
+    const owner = cardOwners.get(card.id);
+    const form = pin ? formOf({ pin }) : formOf({ owner: owner || "", pin: "" });
+    let res;
+    try {
+      res = await api(`/api/cards/${encodeURIComponent(card.id)}/unlock`, { method: "POST", form, pad: card.pad_id });
+    } catch (err) {
+      if (!pin && err.status === 403) cardTokens.drop(card.id); // a saved token no longer works
+      throw err.status === 403 ? new Error("Wrong PIN") : err;
+    }
+    if (res.token) cardTokens.set(card.id, res.token);
+    addCard(res.card);
+    return res.card;
+  }
+
   function addCard(card, opts = {}) {
-    if (cards.has(card.id)) return;
+    if (card.pad_id && card.pad_id !== PAD) return;
+    const existing = cards.get(card.id);
+    if (existing) {
+      // Swap a locked placeholder for the unlocked card.
+      if (existing.dataset.redacted && !isRedacted(card)) {
+        const el = buildCard(card, opts);
+        existing.replaceWith(el);
+        cards.set(card.id, el);
+      }
+      return;
+    }
     const el = buildCard(card, opts);
     // Keep newest first, by id (ids sort by time).
     let before = null;
@@ -293,9 +408,15 @@
   }
 
   async function loadCards() {
-    const res = await fetch(`/api/cards?pad=${PAD}`);
-    if (!res.ok) return;
-    const { cards: list } = await res.json();
+    const pad = PAD;
+    let list;
+    try {
+      ({ cards: list } = await api(`/api/cards?pad=${encodeURIComponent(pad)}`));
+    } catch (err) {
+      if (err.status === 403 || err.status === 404) lostPad(pad, err.status);
+      return;
+    }
+    if (pad !== PAD) return;
     const keep = new Set(list.map((c) => c.id));
     for (const id of [...cards.keys()]) if (!keep.has(id)) removeCard(id);
     for (const c of list) addCard(c);
@@ -338,19 +459,17 @@
     }
   });
 
+  function rememberCard(card) {
+    if (card.token) cardTokens.set(card.id, card.token);
+    if (card.owner_token) cardOwners.set(card.id, card.owner_token);
+  }
+
   async function share(text, kind) {
-    const form = new FormData();
-    form.append("text", text);
-    form.append("sender_id", device.id);
-    form.append("sender_name", device.name);
-    form.append("pad", PAD);
-    if (kind) form.append("kind", kind);
-    const res = await fetch("/api/cards", { method: "POST", body: form });
-    if (!res.ok) {
-      const err = await res.json().catch(() => ({}));
-      throw new Error(err.detail || `HTTP ${res.status}`);
-    }
-    const card = await res.json();
+    const pin = lockPin();
+    if (pin === false) throw new Error("PIN must be 4 to 8 digits");
+    const form = formOf({ text, sender_id: device.id, sender_name: device.name, pad: PAD, kind: kind || null, pin: pin || null });
+    const card = await api("/api/cards", { method: "POST", form });
+    rememberCard(card);
     addCard(card, { fresh: true });
     return card;
   }
@@ -362,6 +481,7 @@
     sendBtn.disabled = true;
     try {
       await share(text, currentKind());
+      setLock(false);
       input.value = "";
       kindChosenByUser = false;
       setKind("text");
@@ -392,21 +512,24 @@
     return el;
   }
 
-  function uploadFile(file) {
+  function uploadFile(file, pin) {
     if (file.size > maxFileBytes) {
       toast(`${file.name} is over the ${fmtSize(maxFileBytes)} limit`);
       return;
     }
+    const pad = PAD;
     const ph = uploadPlaceholder(file);
     const bar = ph.querySelector(".progress > span");
     const status = ph.querySelector(".upload-status");
     const form = new FormData();
     form.append("sender_id", device.id);
     form.append("sender_name", device.name);
-    form.append("pad", PAD);
+    form.append("pad", pad);
+    if (pin) form.append("pin", pin);
     form.append("file", file, file.name || "pasted-image.png");
     const xhr = new XMLHttpRequest();
     xhr.open("POST", "/api/cards");
+    if (padAccess(pad)) xhr.setRequestHeader("X-Pad-Token", padAccess(pad));
     xhr.responseType = "json";
     xhr.upload.addEventListener("progress", (e) => {
       if (!e.lengthComputable) return;
@@ -417,6 +540,7 @@
     xhr.addEventListener("load", () => {
       if (xhr.status === 201) {
         ph.remove();
+        rememberCard(xhr.response);
         addCard(xhr.response, { fresh: true });
       } else {
         fail((xhr.response && xhr.response.detail) || `HTTP ${xhr.status}`);
@@ -431,7 +555,10 @@
     xhr.send(form);
   }
   function uploadFiles(files) {
-    for (const f of files) uploadFile(f);
+    const pin = lockPin();
+    if (pin === false) { toast("PIN must be 4 to 8 digits"); return; }
+    for (const f of files) uploadFile(f, pin);
+    if (files.length) setLock(false);
   }
 
   $("#attach").addEventListener("click", () => $("#file-input").click());
@@ -587,7 +714,9 @@
     ws.addEventListener("open", () => {
       retry = 0;
       $("#status-dot").classList.add("live");
+      subscribe();
       loadCards(); // catch up on anything missed while offline
+      loadPads();
     });
     ws.addEventListener("message", (e) => {
       const msg = JSON.parse(e.data);
@@ -595,19 +724,26 @@
         const mine = msg.card.sender_id === device.id;
         addCard(msg.card, { fresh: !mine });
         if (!mine) {
-          const isFile = msg.card.kind === "image" || msg.card.kind === "file";
+          const isFile = (msg.card.kind === "image" || msg.card.kind === "file") && !isRedacted(msg.card);
           if (isFile && autosave) autoDownload(msg.card);
           toast(isFile && autosave ? `Saved ${msg.card.file_name} from ${msg.card.sender_name}` : `New from ${msg.card.sender_name}`);
           if (document.hidden) { unread += 1; paintTitle(); }
         }
       } else if (msg.type === "card.deleted") {
         removeCard(msg.id);
+      } else if (msg.type === "pads.changed") {
+        loadPads();
+      } else if (msg.type === "pad.locked" && msg.pad === PAD) {
+        lostPad(PAD, 403);
+      } else if (msg.type === "pad.deleted" && msg.pad === PAD) {
+        lostPad(PAD, 404);
       } else if (msg.type === "presence") {
         devices = msg.devices;
         paintPresence();
       }
     });
-    ws.addEventListener("close", () => {
+    ws.addEventListener("close", (e) => {
+      if (e.code === 1008) { checkJoin(); return; } // the join PIN changed or is missing
       $("#status-dot").classList.remove("live");
       const delay = Math.min(10000, 500 * 2 ** retry++);
       setTimeout(connect, delay);
@@ -617,7 +753,284 @@
   // Keep idle connections alive through home routers.
   setInterval(() => send({ type: "ping" }), 25000);
 
-  loadCards();
-  connect();
-  input.focus();
+  function subscribe() {
+    send({ type: "subscribe", pad: PAD, token: padAccess() || null });
+  }
+
+  // ---------- Composer lock ----------
+  const lockBtn = $("#lock-btn");
+  const lockInput = $("#lock-pin");
+  function setLock(on) {
+    lockBtn.setAttribute("aria-pressed", String(on));
+    lockBtn.title = on ? "This will be locked with the PIN you type" : "Lock with a PIN";
+    lockInput.hidden = !on;
+    if (!on) lockInput.value = "";
+  }
+  /** null = not locked, false = invalid PIN, string = PIN */
+  function lockPin() {
+    if (lockBtn.getAttribute("aria-pressed") !== "true") return null;
+    const pin = lockInput.value.trim();
+    return /^\d{4,8}$/.test(pin) ? pin : false;
+  }
+  lockBtn.addEventListener("click", () => {
+    const on = lockBtn.getAttribute("aria-pressed") !== "true";
+    setLock(on);
+    if (on) lockInput.focus(); else input.focus();
+  });
+  lockInput.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") { e.preventDefault(); $("#composer").requestSubmit(); }
+  });
+
+  // ---------- PIN prompt ----------
+  const pinDialog = $("#pin-dialog");
+  let pinResolve = null;
+  /** Ask for a PIN; `attempt(pin)` throws on a wrong PIN. Resolves true when it worked. */
+  function askPin(title, text, attempt) {
+    $("#pin-title").textContent = title;
+    $("#pin-text").textContent = text;
+    $("#pin-input").value = "";
+    $("#pin-error").textContent = "";
+    pinDialog.showModal();
+    $("#pin-input").focus();
+    return new Promise((resolve) => {
+      pinResolve = { resolve, attempt };
+    });
+  }
+  $("#pin-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const { resolve, attempt } = pinResolve || {};
+    if (!attempt) return;
+    try {
+      await attempt($("#pin-input").value.trim());
+      pinResolve = null;
+      pinDialog.close();
+      resolve(true);
+    } catch (err) {
+      $("#pin-error").textContent = err.status === 403 ? "Wrong PIN" : err.message;
+      $("#pin-input").select();
+    }
+  });
+  function cancelPin() {
+    if (pinResolve) { pinResolve.resolve(false); pinResolve = null; }
+    pinDialog.close();
+  }
+  $("#pin-cancel").addEventListener("click", cancelPin);
+  pinDialog.addEventListener("cancel", (e) => { e.preventDefault(); cancelPin(); });
+
+  // ---------- Pads ----------
+  const padMenu = $("#pad-menu");
+  const currentPad = () => pads.find((p) => p.id === PAD) || { id: PAD, name: "…", locked: false };
+
+  function paintPad() {
+    const p = currentPad();
+    $("#pad-name").textContent = p.name;
+    $("#pad-lock").hidden = !p.locked;
+  }
+  async function loadPads() {
+    try {
+      ({ pads } = await api("/api/pads"));
+    } catch { return; }
+    if (!pads.some((p) => p.id === PAD)) lostPad(PAD, 404);
+    paintPad();
+    if (!padMenu.hidden) paintPadMenu();
+  }
+
+  function menuItem(label, icon, onClick, cls) {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.setAttribute("role", "menuitem");
+    if (cls) b.className = cls;
+    b.innerHTML = icon;
+    const span = document.createElement("span");
+    span.className = "label";
+    span.textContent = label;
+    b.append(span);
+    b.addEventListener("click", () => { closePadMenu(); onClick(); });
+    return b;
+  }
+  const PAD_ICON = '<svg viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="3"/><path d="M8 9h8M8 13h8M8 17h5"/></svg>';
+  function paintPadMenu() {
+    padMenu.textContent = "";
+    for (const p of pads) {
+      padMenu.append(menuItem(p.name, p.locked ? LOCK_SVG : PAD_ICON, () => switchPad(p.id), p.id === PAD ? "current" : ""));
+    }
+    padMenu.append(document.createElement("hr"));
+    padMenu.append(menuItem("New pad…", '<svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>', () => openPadDialog(null)));
+    if (PAD !== MAIN && padOwners.get(PAD)) {
+      padMenu.append(menuItem("Pad settings…", '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19 12a7 7 0 0 0-.1-1.2l2-1.6-2-3.4-2.4 1a7 7 0 0 0-2-1.2L14 3h-4l-.5 2.6a7 7 0 0 0-2 1.2l-2.4-1-2 3.4 2 1.6a7 7 0 0 0 0 2.4l-2 1.6 2 3.4 2.4-1a7 7 0 0 0 2 1.2L10 21h4l.5-2.6a7 7 0 0 0 2-1.2l2.4 1 2-3.4-2-1.6c.1-.4.1-.8.1-1.2z"/></svg>', () => openPadDialog(currentPad())));
+    }
+  }
+  function closePadMenu() {
+    padMenu.hidden = true;
+    $("#pad-btn").setAttribute("aria-expanded", "false");
+  }
+  $("#pad-btn").addEventListener("click", (e) => {
+    e.stopPropagation();
+    if (!padMenu.hidden) { closePadMenu(); return; }
+    paintPadMenu();
+    padMenu.hidden = false;
+    $("#pad-btn").setAttribute("aria-expanded", "true");
+    loadPads();
+  });
+  document.addEventListener("click", (e) => { if (!padMenu.contains(e.target)) closePadMenu(); });
+
+  async function switchPad(id) {
+    const pad = pads.find((p) => p.id === id);
+    if (!pad) return;
+    if (pad.locked && !padAccess(id)) {
+      const ok = await askPin(`Open “${pad.name}”`, "This pad is private. Enter its PIN to open it.", async (pin) => {
+        const res = await api(`/api/pads/${encodeURIComponent(id)}/join`, { method: "POST", form: formOf({ pin }), pad: id });
+        padTokens.set(id, res.token);
+      });
+      if (!ok) return;
+    }
+    PAD = id;
+    localStorage.setItem("lanpad.pad", id);
+    history.replaceState(null, "", id === MAIN ? location.pathname : `#pad=${id}`);
+    for (const el of cards.values()) el.remove();
+    cards.clear();
+    feed.querySelectorAll(".card").forEach((el) => el.remove());
+    updateEmpty();
+    paintPad();
+    subscribe();
+    await loadCards();
+    input.focus();
+  }
+
+  /** The current pad was locked again (403) or deleted (404). */
+  let losing = false;
+  async function lostPad(id, status) {
+    if (id !== PAD || losing) return;
+    losing = true;
+    try {
+      padTokens.drop(id);
+      const pad = pads.find((p) => p.id === id);
+      if (status === 403 && pad) {
+        const ok = await askPin(`Open “${pad.name}”`, "This pad's PIN has changed or is needed. Enter it to keep using the pad.", async (pin) => {
+          const res = await api(`/api/pads/${encodeURIComponent(id)}/join`, { method: "POST", form: formOf({ pin }), pad: id });
+          padTokens.set(id, res.token);
+        });
+        if (ok) { subscribe(); loadCards(); return; }
+      } else {
+        toast("That pad was deleted.");
+      }
+      if (id !== MAIN) await switchPad(MAIN);
+    } finally {
+      losing = false;
+    }
+  }
+
+  // New pad / pad settings
+  const padDialog = $("#pad-dialog");
+  let editingPad = null;
+  function openPadDialog(pad) {
+    editingPad = pad;
+    const settings = Boolean(pad);
+    $("#pad-dialog-title").textContent = settings ? "Pad settings" : "New pad";
+    $("#pad-dialog-text").textContent = settings
+      ? "Only this device can change this pad, because it created it."
+      : "A pad is a separate space. Add a PIN to keep it private, then share the PIN only with the people you choose.";
+    $("#pad-name-input").value = settings ? pad.name : "";
+    $("#pad-pin-input").value = "";
+    $("#pad-pin-label").textContent = settings
+      ? (pad.locked ? "New PIN (leave empty to keep the current one)" : "Add a PIN (4 to 8 digits)")
+      : "PIN (optional, 4 to 8 digits)";
+    $("#pad-remove-pin-row").hidden = !(settings && pad.locked);
+    $("#pad-remove-pin").checked = false;
+    $("#pad-delete").hidden = !settings;
+    $("#pad-submit").textContent = settings ? "Save" : "Create";
+    $("#pad-error").textContent = "";
+    padDialog.showModal();
+    $("#pad-name-input").focus();
+  }
+  $("#pad-cancel").addEventListener("click", () => padDialog.close());
+  $("#pad-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const name = $("#pad-name-input").value.trim();
+    const pin = $("#pad-pin-input").value.trim();
+    if (pin && !/^\d{4,8}$/.test(pin)) { $("#pad-error").textContent = "PIN must be 4 to 8 digits"; return; }
+    try {
+      if (editingPad) {
+        const id = editingPad.id;
+        const res = await api(`/api/pads/${encodeURIComponent(id)}`, {
+          method: "PATCH",
+          form: formOf({ name, pin: pin || null, remove_pin: $("#pad-remove-pin").checked ? "true" : null }),
+          headers: { "X-Owner-Token": padOwners.get(id) },
+          pad: id,
+        });
+        padTokens.set(id, res.token);
+        toast(pin ? "PIN changed. Share the new PIN with your people." : "Pad saved");
+      } else {
+        const res = await api("/api/pads", { method: "POST", form: formOf({ name, pin, creator_id: device.id }) });
+        padTokens.set(res.pad.id, res.token);
+        padOwners.set(res.pad.id, res.owner_token);
+        pads.push(res.pad);
+        padDialog.close();
+        await switchPad(res.pad.id);
+        toast(res.pad.locked ? `Created “${res.pad.name}”. Share its PIN to let others in.` : `Created “${res.pad.name}”`);
+        return;
+      }
+      padDialog.close();
+      loadPads();
+    } catch (err) {
+      $("#pad-error").textContent = err.message;
+    }
+  });
+  $("#pad-delete").addEventListener("click", async () => {
+    const pad = editingPad;
+    if (!pad || !confirm(`Delete “${pad.name}” and everything shared in it? This can't be undone.`)) return;
+    try {
+      await api(`/api/pads/${encodeURIComponent(pad.id)}`, { method: "DELETE", headers: { "X-Owner-Token": padOwners.get(pad.id) }, pad: pad.id });
+      padOwners.drop(pad.id);
+      padTokens.drop(pad.id);
+      padDialog.close();
+      await loadPads();
+      await switchPad(MAIN);
+    } catch (err) {
+      $("#pad-error").textContent = err.message;
+    }
+  });
+
+  // ---------- Join screen (master PIN) ----------
+  function showJoin() {
+    $("#join-screen").hidden = false;
+    $("#join-pin").focus();
+  }
+  $("#join-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const res = await fetch("/api/join", { method: "POST", body: formOf({ pin: $("#join-pin").value.trim() }) });
+    if (res.ok) {
+      $("#join-screen").hidden = true;
+      start();
+    } else {
+      const data = await res.json().catch(() => ({}));
+      $("#join-error").textContent = data.detail || "Couldn't join";
+      $("#join-pin").select();
+      $(".join-card").classList.remove("shake"); void $(".join-card").offsetWidth; $(".join-card").classList.add("shake");
+    }
+  });
+  async function checkJoin() {
+    const info = await fetch("/api/info").then((r) => r.json()).catch(() => null);
+    if (info && info.join_required && !info.joined) { showJoin(); return false; }
+    return true;
+  }
+
+  let started = false;
+  async function start() {
+    if (started) { connect(); return; }
+    started = true;
+    await loadPads();
+    if (!pads.some((p) => p.id === PAD) || (currentPad().locked && !padAccess())) {
+      const wanted = PAD;
+      PAD = MAIN;
+      paintPad();
+      if (pads.some((p) => p.id === wanted)) switchPad(wanted); // asks for the PIN
+    }
+    paintPad();
+    loadCards();
+    connect();
+    input.focus();
+  }
+
+  checkJoin().then((ok) => { if (ok) start(); });
 })();

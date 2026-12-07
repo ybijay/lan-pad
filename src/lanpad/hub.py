@@ -13,7 +13,8 @@ class Client:
     ws: WebSocket
     device_id: str
     name: str
-    pad_id: str = "main"
+    pad_id: str | None = "main"
+    pad_token: str | None = None
     send_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 
 
@@ -34,7 +35,7 @@ class Hub:
             seen[c.device_id] = c.name
         return [{"id": k, "name": v} for k, v in sorted(seen.items(), key=lambda kv: kv[1].lower())]
 
-    async def _send(self, client: Client, message: dict) -> None:
+    async def send(self, client: Client, message: dict) -> None:
         try:
             async with client.send_lock:
                 await client.ws.send_json(message)
@@ -45,7 +46,7 @@ class Hub:
     async def broadcast(self, message: dict, pad_id: str | None = None) -> None:
         targets = [c for c in list(self.clients) if pad_id is None or c.pad_id == pad_id]
         if targets:
-            await asyncio.gather(*(self._send(c, message) for c in targets))
+            await asyncio.gather(*(self.send(c, message) for c in targets))
 
     async def broadcast_presence(self) -> None:
         await self.broadcast({"type": "presence", "devices": self.devices()})

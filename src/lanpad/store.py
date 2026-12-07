@@ -25,16 +25,33 @@ CREATE TABLE IF NOT EXISTS cards (
     file_name   TEXT,
     mime        TEXT,
     size        INTEGER,
-    path        TEXT
+    path        TEXT,
+    pin_salt    TEXT,
+    pin_hash    TEXT
 );
 CREATE INDEX IF NOT EXISTS cards_pad_created ON cards (pad_id, created_at DESC);
+CREATE TABLE IF NOT EXISTS pads (
+    id          TEXT PRIMARY KEY,
+    name        TEXT NOT NULL,
+    created_at  REAL NOT NULL,
+    creator_id  TEXT NOT NULL,
+    pin_salt    TEXT,
+    pin_hash    TEXT
+);
 """
+
+MAIN_PAD = "main"
 
 KINDS = ("text", "markdown", "image", "file")
 FILE_KINDS = ("image", "file")
 
 # Columns added after the first release; added to older databases on open.
-_LATER_COLUMNS = {"file_name": "TEXT", "mime": "TEXT", "size": "INTEGER", "path": "TEXT"}
+_LATER_COLUMNS = {
+    "file_name": "TEXT", "mime": "TEXT", "size": "INTEGER", "path": "TEXT",
+    "pin_salt": "TEXT", "pin_hash": "TEXT",
+}
+# What a locked card hides until it is unlocked.
+_LOCKED_FIELDS = ("text", "file_name", "mime", "size")
 
 
 def new_id() -> str:
@@ -55,14 +72,46 @@ class Card:
     mime: str | None = None
     size: int | None = None
     path: str | None = None  # relative to the files folder; never sent to browsers
+    pin_salt: str | None = None
+    pin_hash: str | None = None
+
+    @property
+    def locked(self) -> bool:
+        return bool(self.pin_hash)
 
     def to_dict(self) -> dict:
         return asdict(self)
 
-    def public(self) -> dict:
+    def public(self, unlocked: bool = False) -> dict:
+        """What browsers see. Locked cards hide their content unless unlocked."""
         d = asdict(self)
-        d.pop("path")
+        for key in ("path", "pin_salt", "pin_hash"):
+            d.pop(key)
+        d["locked"] = self.locked
+        if self.locked and not unlocked:
+            for key in _LOCKED_FIELDS:
+                d[key] = None
         return d
+
+
+@dataclass
+class Pad:
+    id: str
+    name: str
+    created_at: float
+    creator_id: str
+    pin_salt: str | None = None
+    pin_hash: str | None = None
+
+    @property
+    def locked(self) -> bool:
+        return bool(self.pin_hash)
+
+    def public(self) -> dict:
+        return {"id": self.id, "name": self.name, "locked": self.locked, "created_at": self.created_at}
+
+
+MAIN = Pad(id=MAIN_PAD, name="Main", created_at=0.0, creator_id="")
 
 
 class Store:
@@ -99,6 +148,8 @@ class Store:
         mime: str | None = None,
         size: int | None = None,
         path: str | None = None,
+        pin_salt: str | None = None,
+        pin_hash: str | None = None,
     ) -> Card:
         if kind not in KINDS:
             raise ValueError(f"unknown kind: {kind}")
@@ -114,12 +165,15 @@ class Store:
             mime=mime,
             size=size,
             path=path,
+            pin_salt=pin_salt,
+            pin_hash=pin_hash,
         )
         with self._lock:
             self._db.execute(
                 "INSERT INTO cards (id, pad_id, kind, created_at, sender_id, sender_name, text,"
-                " file_name, mime, size, path) VALUES (:id, :pad_id, :kind, :created_at, :sender_id,"
-                " :sender_name, :text, :file_name, :mime, :size, :path)",
+                " file_name, mime, size, path, pin_salt, pin_hash) VALUES (:id, :pad_id, :kind,"
+                " :created_at, :sender_id, :sender_name, :text, :file_name, :mime, :size, :path,"
+                " :pin_salt, :pin_hash)",
                 card.to_dict(),
             )
             self._db.commit()
@@ -150,4 +204,57 @@ class Store:
             path = self.file_path(card)
             if path is not None:
                 path.unlink(missing_ok=True)
+        return cur.rowcount > 0
+
+    # ---------- Pads ----------
+
+    def add_pad(
+        self, *, name: str, creator_id: str, pin_salt: str | None = None, pin_hash: str | None = None
+    ) -> Pad:
+        pad = Pad(
+            id=new_id(), name=name, created_at=time.time(), creator_id=creator_id,
+            pin_salt=pin_salt, pin_hash=pin_hash,
+        )
+        with self._lock:
+            self._db.execute(
+                "INSERT INTO pads (id, name, created_at, creator_id, pin_salt, pin_hash)"
+                " VALUES (:id, :name, :created_at, :creator_id, :pin_salt, :pin_hash)",
+                asdict(pad),
+            )
+            self._db.commit()
+        return pad
+
+    def get_pad(self, pad_id: str) -> Pad | None:
+        if pad_id == MAIN_PAD:
+            return MAIN
+        with self._lock:
+            row = self._db.execute("SELECT * FROM pads WHERE id = ?", (pad_id,)).fetchone()
+        return Pad(**dict(row)) if row else None
+
+    def list_pads(self) -> list[Pad]:
+        with self._lock:
+            rows = self._db.execute("SELECT * FROM pads ORDER BY lower(name), created_at").fetchall()
+        return [MAIN] + [Pad(**dict(row)) for row in rows]
+
+    def update_pad(self, pad_id: str, *, name: str | None = None, pin: tuple[str | None, str | None] | None = None) -> Pad | None:
+        """Rename and/or set the PIN. pin=(salt, hash); (None, None) removes it."""
+        with self._lock:
+            if name is not None:
+                self._db.execute("UPDATE pads SET name = ? WHERE id = ?", (name, pad_id))
+            if pin is not None:
+                self._db.execute("UPDATE pads SET pin_salt = ?, pin_hash = ? WHERE id = ?", (*pin, pad_id))
+            self._db.commit()
+        return self.get_pad(pad_id)
+
+    def delete_pad(self, pad_id: str) -> bool:
+        """Delete a pad with all its cards and files."""
+        if pad_id == MAIN_PAD:
+            return False
+        with self._lock:
+            rows = self._db.execute("SELECT path FROM cards WHERE pad_id = ? AND path IS NOT NULL", (pad_id,)).fetchall()
+            self._db.execute("DELETE FROM cards WHERE pad_id = ?", (pad_id,))
+            cur = self._db.execute("DELETE FROM pads WHERE id = ?", (pad_id,))
+            self._db.commit()
+        for row in rows:
+            (self.files_dir / row["path"]).unlink(missing_ok=True)
         return cur.rowcount > 0
