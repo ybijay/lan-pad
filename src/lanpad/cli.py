@@ -1,0 +1,74 @@
+"""Command line entry point: `lanpad`."""
+
+from __future__ import annotations
+
+import argparse
+import socket
+import sys
+from pathlib import Path
+
+import platformdirs
+
+from lanpad import __version__
+
+DEFAULT_PORT = 8765
+
+
+def default_data_dir() -> Path:
+    # %LOCALAPPDATA%\LANPad on Windows, ~/Library/Application Support/LANPad on
+    # macOS, ~/.local/share/lanpad on Linux.
+    name = "lanpad" if sys.platform.startswith("linux") else "LANPad"
+    return Path(platformdirs.user_data_dir(name, appauthor=False))
+
+
+def lan_addresses() -> list[str]:
+    """Best guess at this machine's LAN IPv4 addresses, without sending packets."""
+    addrs: list[str] = []
+    try:
+        # Connecting a UDP socket only picks the outgoing interface.
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+            s.connect(("10.255.255.255", 1))
+            addrs.append(s.getsockname()[0])
+    except OSError:
+        pass
+    try:
+        for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
+            ip = info[4][0]
+            if ip not in addrs:
+                addrs.append(ip)
+    except OSError:
+        pass
+    return [a for a in addrs if not a.startswith("127.")]
+
+
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    p = argparse.ArgumentParser(prog="lanpad", description="Share text between devices on your local network.")
+    p.add_argument("--host", default="0.0.0.0", help="address to listen on (default: all interfaces)")
+    p.add_argument("--port", type=int, default=DEFAULT_PORT, help=f"port to listen on (default: {DEFAULT_PORT})")
+    p.add_argument("--data-dir", type=Path, default=None, help="where cards are stored")
+    p.add_argument("--version", action="version", version=f"lanpad {__version__}")
+    return p.parse_args(argv)
+
+
+def main(argv: list[str] | None = None) -> None:
+    args = parse_args(argv)
+    data_dir = args.data_dir or default_data_dir()
+
+    import uvicorn
+
+    from lanpad.app import create_app
+
+    app = create_app(data_dir)
+
+    print(f"\n  LAN Pad {__version__}")
+    print(f"  Data:  {data_dir}")
+    print(f"  Local: http://localhost:{args.port}")
+    for ip in lan_addresses():
+        print(f"  LAN:   http://{ip}:{args.port}")
+    print("\n  Open one of these addresses in a browser on any device. Press Ctrl+C to stop.\n")
+
+    uvicorn.run(app, host=args.host, port=args.port, log_level="warning")
+
+
+if __name__ == "__main__":
+    main()

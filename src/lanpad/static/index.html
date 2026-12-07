@@ -1,0 +1,97 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>LAN Pad</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='8' fill='%235b5bf7'/><path d='M9 10h14M9 16h14M9 22h8' stroke='white' stroke-width='3' stroke-linecap='round'/></svg>">
+  <link rel="stylesheet" href="/static/app.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="logo" aria-hidden="true"></span>
+      <span class="brand-name">LAN Pad</span>
+      <span class="pad-chip" title="Current pad">Main</span>
+    </div>
+    <div class="topbar-right">
+      <button class="presence" id="presence" type="button" aria-haspopup="true" aria-expanded="false" title="Connected devices">
+        <span class="status-dot" id="status-dot"></span>
+        <span id="presence-count">0</span>
+        <span class="presence-label">online</span>
+      </button>
+      <div class="presence-list" id="presence-list" hidden></div>
+      <button class="device-btn" id="device-btn" type="button" title="Rename this device">
+        <span class="avatar sm" id="device-avatar"></span>
+        <span id="device-name"></span>
+      </button>
+    </div>
+  </header>
+
+  <main class="wrap">
+    <form class="composer" id="composer" autocomplete="off">
+      <textarea id="input" rows="1" placeholder="Paste or type something to share…" spellcheck="true"></textarea>
+      <div class="composer-bar">
+        <div class="kind-toggle" role="radiogroup" aria-label="Format">
+          <button type="button" role="radio" data-kind="text" aria-checked="true">Text</button>
+          <button type="button" role="radio" data-kind="markdown" aria-checked="false">Markdown</button>
+        </div>
+        <span class="hint">Enter to send · Shift+Enter for a new line</span>
+        <button class="send" id="send" type="submit" disabled>
+          Send
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12h14M13 6l6 6-6 6"/></svg>
+        </button>
+      </div>
+    </form>
+
+    <section class="feed" id="feed" aria-live="polite"></section>
+    <div class="empty" id="empty" hidden>
+      <div class="empty-art" aria-hidden="true"></div>
+      <h2>Nothing shared yet</h2>
+      <p>Paste or type above. It shows up on every device on this pad instantly.</p>
+    </div>
+  </main>
+
+  <div class="toasts" id="toasts" aria-live="polite"></div>
+
+  <dialog id="rename-dialog">
+    <form method="dialog" id="rename-form">
+      <h3>Name this device</h3>
+      <p>Others see this name on what you share.</p>
+      <input id="rename-input" maxlength="40" required>
+      <div class="dialog-actions">
+        <button value="cancel" type="button" class="ghost" id="rename-cancel">Cancel</button>
+        <button value="ok" class="primary">Save</button>
+      </div>
+    </form>
+  </dialog>
+
+  <template id="card-tpl">
+    <article class="card">
+      <header class="card-head">
+        <span class="avatar"></span>
+        <span class="who"></span>
+        <time class="when"></time>
+        <span class="badge"></span>
+        <div class="card-actions">
+          <button type="button" class="icon raw-toggle" title="Show raw Markdown" hidden>
+            <svg viewBox="0 0 24 24"><path d="M8 7l-5 5 5 5M16 7l5 5-5 5"/></svg>
+          </button>
+          <button type="button" class="icon copy" title="Copy">
+            <svg viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/></svg>
+          </button>
+          <button type="button" class="icon delete" title="Delete">
+            <svg viewBox="0 0 24 24"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/></svg>
+          </button>
+        </div>
+      </header>
+      <div class="card-body"></div>
+    </article>
+  </template>
+
+  <script src="/static/vendor/marked.umd.js"></script>
+  <script src="/static/vendor/purify.min.js"></script>
+  <script src="/static/app.js"></script>
+</body>
+</html>
