@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hmac
+import io
 import mimetypes
 import re
 import unicodedata
@@ -10,8 +11,9 @@ from contextlib import asynccontextmanager
 from importlib import resources
 from pathlib import Path
 
+import segno
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile, WebSocket, WebSocketDisconnect
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
 from lanpad import __version__
@@ -32,6 +34,7 @@ MAX_NAME_CHARS = 40
 MAX_PAD_NAME_CHARS = 40
 JOIN_COOKIE = "lanpad_join"
 OPEN_API_PATHS = {"/api/info", "/api/join"}
+MAX_QR_CHARS = 512
 _ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 
 STATIC_DIR = Path(str(resources.files("lanpad") / "static"))
@@ -79,6 +82,8 @@ def create_app(
     data_dir: Path,
     max_file_bytes: int = DEFAULT_MAX_FILE_BYTES,
     join_pin: str | None = None,
+    share_urls: list[str] | None = None,
+    name_url: str | None = None,
 ) -> FastAPI:
     if join_pin is not None and not valid_pin(join_pin):
         raise ValueError(PIN_RULE)
@@ -196,7 +201,18 @@ def create_app(
             "max_file_bytes": max_file_bytes,
             "join_required": join_pin is not None,
             "joined": joined(request.cookies.get(JOIN_COOKIE)),
+            # Addresses other devices can use; the page shows them with a QR code.
+            "share_urls": list(share_urls or []),
+            "name_url": name_url,
         }
+
+    @app.get("/api/qr.svg")
+    def qr_svg(text: str) -> Response:
+        if not text or len(text) > MAX_QR_CHARS:
+            raise HTTPException(400, "text must be 1 to 512 characters")
+        buf = io.BytesIO()
+        segno.make(text, error="m").save(buf, kind="svg", scale=8, border=2, dark="#17172b", light="#ffffff")
+        return Response(buf.getvalue(), media_type="image/svg+xml", headers={"Cache-Control": "max-age=3600"})
 
     @app.post("/api/join")
     def join(request: Request, pin: str = Form("")) -> JSONResponse:

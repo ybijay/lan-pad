@@ -29,6 +29,10 @@
         <span class="presence-label">online</span>
       </button>
       <div class="presence-list" id="presence-list" hidden></div>
+      <button class="icon-pill" id="qr-btn" type="button" title="Open on another device">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="6" height="6" rx="1"/><rect x="14" y="4" width="6" height="6" rx="1"/><rect x="4" y="14" width="6" height="6" rx="1"/><path d="M14 14h2v2h-2zM18 14h2M14 18h2M18 18h2v2"/></svg>
+        <span class="qr-label">Connect</span>
+      </button>
       <button class="autosave" id="autosave" type="button" role="switch" aria-checked="true" title="Save incoming images and files to Downloads automatically">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11M7 10l5 5 5-5M5 20h14"/></svg>
         <span class="autosave-label">Auto-save</span>
@@ -122,6 +126,16 @@
         <button class="primary" value="ok" id="pad-submit">Create</button>
       </div>
     </form>
+  </dialog>
+
+  <dialog id="qr-dialog" class="qr-dialog">
+    <h3>Open on another device</h3>
+    <p id="qr-text">Scan with a phone camera, or type the address into any browser on the same network.</p>
+    <img id="qr-img" alt="QR code for this pad's address" width="232" height="232">
+    <div class="qr-url"><code id="qr-url"></code><button type="button" class="icon" id="qr-copy" title="Copy address">
+      <svg viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/></svg></button></div>
+    <p class="qr-more" id="qr-more" hidden></p>
+    <div class="dialog-actions"><button type="button" class="primary" id="qr-close">Done</button></div>
   </dialog>
 
   <dialog id="rename-dialog">

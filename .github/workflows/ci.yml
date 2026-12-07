@@ -31,3 +31,7 @@ jobs:
         run: python -m pytest -q
       - name: CLI smoke test
         run: lanpad --version
+      - name: Build package
+        run: |
+          python -m pip install build
+          python -m build
