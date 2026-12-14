@@ -24,6 +24,7 @@ dependencies = [
     "platformdirs>=4.0",
     "zeroconf>=0.131",
     "segno>=1.6",
+    "cryptography>=42",
 ]
 
 [project.optional-dependencies]

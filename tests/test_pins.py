@@ -133,15 +133,24 @@ def test_private_pad_files_need_pad_token(client):
 def test_pad_creator_can_change_pin_and_old_tokens_stop_working(client):
     created = new_pad(client)
     pad, old = created["pad"], created["token"]
-    owner = {"X-Owner-Token": created["owner_token"]}
-    assert client.patch(f"/api/pads/{pad['id']}", data={"pin": "5678"}).status_code == 403  # not the owner
+    owner = {"X-Owner-Token": created["owner_token"], "X-Pad-Token": old}
+    client.post("/api/cards", data={"text": "kept", "pad": pad["id"], **DEV}, headers={"X-Pad-Token": old})
+    assert client.patch(f"/api/pads/{pad['id']}", data={"pin": "5678"}, headers={"X-Pad-Token": old}).status_code == 403  # not the owner
+    # The owner also needs the pad's key, which comes with a pad token.
+    no_key = {"X-Owner-Token": created["owner_token"]}
+    assert client.patch(f"/api/pads/{pad['id']}", data={"pin": "5678", "name": "X"}, headers=no_key).status_code == 403
     r = client.patch(f"/api/pads/{pad['id']}", data={"pin": "5678", "name": "Fam"}, headers=owner)
     assert r.status_code == 200
     assert r.json()["pad"]["name"] == "Fam"
     assert client.get(f"/api/cards?pad={pad['id']}", headers={"X-Pad-Token": old}).status_code == 403
-    assert client.post(f"/api/pads/{pad['id']}/join", data={"pin": "5678"}).status_code == 200
-    # The owner token keeps working.
-    assert client.get(f"/api/cards?pad={pad['id']}", headers={"X-Pad-Token": created["owner_token"]}).status_code == 200
+    assert client.post(f"/api/pads/{pad['id']}/join", data={"pin": "1234"}).status_code == 403
+    joined = client.post(f"/api/pads/{pad['id']}/join", data={"pin": "5678"}).json()["token"]
+    # Same content key, new PIN: the cards are still readable, with either new token.
+    for t in (joined, r.json()["token"]):
+        cards = client.get(f"/api/cards?pad={pad['id']}", headers={"X-Pad-Token": t}).json()["cards"]
+        assert [c["text"] for c in cards] == ["kept"]
+    # The owner token alone manages the pad but can't read it.
+    assert client.get(f"/api/cards?pad={pad['id']}", headers={"X-Pad-Token": created["owner_token"]}).status_code == 403
 
 
 def test_pad_creator_can_delete_pad_with_its_files(client, data):
@@ -185,7 +194,10 @@ def test_websocket_pad_subscription(client):
         assert msg["type"] == "card.created" and msg["card"]["id"] == card["id"]
 
         # Changing the PIN drops this device from the pad.
-        client.patch(f"/api/pads/{pad['id']}", data={"pin": "0000"}, headers={"X-Owner-Token": created["owner_token"]})
+        client.patch(
+            f"/api/pads/{pad['id']}", data={"pin": "0000"},
+            headers={"X-Owner-Token": created["owner_token"], "X-Pad-Token": token},
+        )
         assert ws.receive_json() == {"type": "pad.locked", "pad": pad["id"]}
         assert ws.receive_json() == {"type": "pads.changed"}
 
