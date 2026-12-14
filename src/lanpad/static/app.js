@@ -22,7 +22,9 @@
 
   let PAD = (/[#&]pad=([A-Za-z0-9_-]+)/.exec(location.hash) || [])[1] || localStorage.getItem("lanpad.pad") || MAIN;
   let pads = [{ id: MAIN, name: "Main", locked: false }];
-  const padAccess = (id = PAD) => padOwners.get(id) || padTokens.get(id);
+  // A pad token carries the key of an encrypted pad; the owner token only lets
+  // this device rename, re-PIN or delete a pad it created (and opens older pads).
+  const padAccess = (id = PAD) => padTokens.get(id) || padOwners.get(id);
   const cardAccess = (id) => cardTokens.get(id) || cardOwners.get(id);
 
   class ApiError extends Error {
@@ -361,7 +363,7 @@
 
   async function unlockCard(card, { pin }) {
     const owner = cardOwners.get(card.id);
-    const form = pin ? formOf({ pin }) : formOf({ owner: owner || "", pin: "" });
+    const form = formOf({ owner: owner || "", pin: pin || "" });
     let res;
     try {
       res = await api(`/api/cards/${encodeURIComponent(card.id)}/unlock`, { method: "POST", form, pad: card.pad_id });
@@ -370,6 +372,7 @@
       throw err.status === 403 ? new Error("Wrong PIN") : err;
     }
     if (res.token) cardTokens.set(card.id, res.token);
+    if (res.owner_token) cardOwners.set(card.id, res.owner_token); // now with the card's key
     addCard(res.card);
     return res.card;
   }
@@ -742,7 +745,7 @@
         removeCard(msg.id);
       } else if (msg.type === "pads.changed") {
         loadPads();
-      } else if (msg.type === "pad.locked" && msg.pad === PAD) {
+      } else if (msg.type === "pad.locked" && msg.pad === PAD && changingPin !== PAD) {
         lostPad(PAD, 403);
       } else if (msg.type === "pad.deleted" && msg.pad === PAD) {
         lostPad(PAD, 404);
@@ -932,6 +935,7 @@
   // New pad / pad settings
   const padDialog = $("#pad-dialog");
   let editingPad = null;
+  let changingPin = null; // our own PIN change signs our old token out; don't ask for the PIN then
   function openPadDialog(pad) {
     editingPad = pad;
     const settings = Boolean(pad);
@@ -961,13 +965,20 @@
     try {
       if (editingPad) {
         const id = editingPad.id;
-        const res = await api(`/api/pads/${encodeURIComponent(id)}`, {
-          method: "PATCH",
-          form: formOf({ name, pin: pin || null, remove_pin: $("#pad-remove-pin").checked ? "true" : null }),
-          headers: { "X-Owner-Token": padOwners.get(id) },
-          pad: id,
-        });
+        changingPin = id;
+        let res;
+        try {
+          res = await api(`/api/pads/${encodeURIComponent(id)}`, {
+            method: "PATCH",
+            form: formOf({ name, pin: pin || null, remove_pin: $("#pad-remove-pin").checked ? "true" : null }),
+            headers: { "X-Owner-Token": padOwners.get(id) },
+            pad: id,
+          });
+        } finally {
+          changingPin = null;
+        }
         padTokens.set(id, res.token);
+        if (id === PAD) subscribe();
         toast(pin ? "PIN changed. Share the new PIN with your people." : "Pad saved");
       } else {
         const res = await api("/api/pads", { method: "POST", form: formOf({ name, pin, creator_id: device.id }) });
@@ -1031,6 +1042,7 @@
         more.append(c, i < others.length - 1 ? ", " : "");
       });
     }
+    $("#qr-ca").hidden = !info.ca_url;
     qrDialog.showModal();
   });
   $("#qr-close").addEventListener("click", () => qrDialog.close());

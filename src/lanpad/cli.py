@@ -50,6 +50,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("--pin", default=None, help="master PIN (4 to 8 digits) every device must enter once to join")
     p.add_argument("--no-mdns", action="store_true", help="don't announce lanpad.local on the network")
     p.add_argument("--no-qr", action="store_true", help="don't print a QR code in the terminal")
+    p.add_argument("--http", action="store_true", help="use plain HTTP instead of HTTPS (not encrypted on the network)")
+    p.add_argument("--cert", type=Path, default=None, metavar="FILE", help="your own HTTPS certificate (PEM), instead of LAN Pad's own")
+    p.add_argument("--key", type=Path, default=None, metavar="FILE", help="private key (PEM) for --cert")
     p.add_argument("--version", action="version", version=f"lanpad {__version__}")
     return p.parse_args(argv)
 
@@ -60,6 +63,10 @@ def main(argv: list[str] | None = None) -> None:
 
     if args.pin is not None and not valid_pin(args.pin):
         raise SystemExit(f"lanpad: --pin: {PIN_RULE}")
+    if bool(args.cert) != bool(args.key):
+        raise SystemExit("lanpad: --cert and --key go together")
+    if args.http and args.cert:
+        raise SystemExit("lanpad: --http can't be used with --cert")
     data_dir = args.data_dir or default_data_dir()
 
     import uvicorn
@@ -73,11 +80,21 @@ def main(argv: list[str] | None = None) -> None:
         addrs = []
     else:
         addrs = [args.host]
-    ip_urls = [f"http://{ip}:{args.port}" for ip in addrs]
+    certs = None
+    if args.cert:
+        from lanpad.tls import CertFiles
+
+        certs = CertFiles(cert=args.cert, key=args.key, ca=None)
+    elif not args.http:
+        from lanpad.tls import ensure_certificate
+
+        certs = ensure_certificate(data_dir, addrs)
+    scheme = "https" if certs else "http"
+    ip_urls = [f"{scheme}://{ip}:{args.port}" for ip in addrs]
 
     announcer = None
     if addrs and not args.no_mdns:
-        announcer = Announcer(args.port, addrs)
+        announcer = Announcer(args.port, addrs, https=bool(certs))
         if not announcer.start():
             announcer = None
     name_url = announcer.url if announcer else None
@@ -88,12 +105,13 @@ def main(argv: list[str] | None = None) -> None:
         join_pin=args.pin,
         share_urls=ip_urls,
         name_url=name_url,
+        ca_cert=certs.ca if certs else None,
     )
 
     print(f"\n  LAN Pad {__version__}")
     print(f"  Data:  {data_dir}")
     print(f"  Join:  {'PIN required' if args.pin else 'open to anyone on this network (use --pin to require one)'}")
-    print(f"  Local: http://localhost:{args.port}")
+    print(f"  Local: {scheme}://localhost:{args.port}")
     if name_url:
         print(f"  Name:  {name_url}")
     for url in ip_urls:
@@ -104,10 +122,19 @@ def main(argv: list[str] | None = None) -> None:
         print("\n  Open one of these addresses in a browser on any device, or scan:")
         if not args.no_qr:
             print_qr(ip_urls[0])
+    if certs and certs.ca:
+        from lanpad.tls import fingerprint
+
+        print("  HTTPS: browsers warn until you trust LAN Pad's certificate once per device.")
+        print(f"         Get it from {ip_urls[0] if ip_urls else scheme + '://localhost:' + str(args.port)}/lanpad-ca.crt (see README).")
+        print(f"         Its SHA-256 fingerprint: {fingerprint(certs.ca)}")
+    elif not certs:
+        print("  HTTP:  plain HTTP (--http); traffic on the network is not encrypted.")
     print("  Press Ctrl+C to stop.\n")
 
+    tls = {"ssl_certfile": str(certs.cert), "ssl_keyfile": str(certs.key)} if certs else {}
     try:
-        uvicorn.run(app, host=args.host, port=args.port, log_level="warning")
+        uvicorn.run(app, host=args.host, port=args.port, log_level="warning", **tls)
     finally:
         if announcer:
             announcer.close()

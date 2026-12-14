@@ -27,7 +27,10 @@ CREATE TABLE IF NOT EXISTS cards (
     size        INTEGER,
     path        TEXT,
     pin_salt    TEXT,
-    pin_hash    TEXT
+    pin_hash    TEXT,
+    key_salt    TEXT,
+    wrapped_key TEXT,
+    sealed      TEXT
 );
 CREATE INDEX IF NOT EXISTS cards_pad_created ON cards (pad_id, created_at DESC);
 CREATE TABLE IF NOT EXISTS pads (
@@ -36,7 +39,9 @@ CREATE TABLE IF NOT EXISTS pads (
     created_at  REAL NOT NULL,
     creator_id  TEXT NOT NULL,
     pin_salt    TEXT,
-    pin_hash    TEXT
+    pin_hash    TEXT,
+    key_salt    TEXT,
+    wrapped_key TEXT
 );
 """
 
@@ -47,9 +52,17 @@ FILE_KINDS = ("image", "file")
 
 # Columns added after the first release; added to older databases on open.
 _LATER_COLUMNS = {
-    "file_name": "TEXT", "mime": "TEXT", "size": "INTEGER", "path": "TEXT",
-    "pin_salt": "TEXT", "pin_hash": "TEXT",
+    "cards": {
+        "file_name": "TEXT", "mime": "TEXT", "size": "INTEGER", "path": "TEXT",
+        "pin_salt": "TEXT", "pin_hash": "TEXT",
+        "key_salt": "TEXT", "wrapped_key": "TEXT", "sealed": "TEXT",
+    },
+    "pads": {"key_salt": "TEXT", "wrapped_key": "TEXT"},
 }
+# Card fields kept encrypted on disk for PIN pads and PIN cards.
+SEALED_FIELDS = ("text", "file_name", "mime")
+SEALED_BY_PAD = "pad"
+SEALED_BY_CARD = "card"
 # What a locked card hides until it is unlocked.
 _LOCKED_FIELDS = ("text", "file_name", "mime", "size")
 
@@ -74,10 +87,20 @@ class Card:
     path: str | None = None  # relative to the files folder; never sent to browsers
     pin_salt: str | None = None
     pin_hash: str | None = None
+    key_salt: str | None = None
+    wrapped_key: str | None = None
+    # None: stored as plain text. "pad": encrypted with its pad's key.
+    # "card": encrypted with the card's own key (the card has its own PIN).
+    sealed: str | None = None
 
     @property
     def locked(self) -> bool:
         return bool(self.pin_hash)
+
+    @property
+    def encrypted_alone(self) -> bool:
+        """Encrypted with the card's own key (it has its own PIN)."""
+        return self.sealed == SEALED_BY_CARD
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -85,7 +108,7 @@ class Card:
     def public(self, unlocked: bool = False) -> dict:
         """What browsers see. Locked cards hide their content unless unlocked."""
         d = asdict(self)
-        for key in ("path", "pin_salt", "pin_hash"):
+        for key in ("path", "pin_salt", "pin_hash", "key_salt", "wrapped_key", "sealed"):
             d.pop(key)
         d["locked"] = self.locked
         if self.locked and not unlocked:
@@ -102,10 +125,16 @@ class Pad:
     creator_id: str
     pin_salt: str | None = None
     pin_hash: str | None = None
+    key_salt: str | None = None
+    wrapped_key: str | None = None
 
     @property
     def locked(self) -> bool:
         return bool(self.pin_hash)
+
+    @property
+    def encrypted(self) -> bool:
+        return bool(self.wrapped_key)
 
     def public(self) -> dict:
         return {"id": self.id, "name": self.name, "locked": self.locked, "created_at": self.created_at}
@@ -124,11 +153,15 @@ class Store:
         self._db = sqlite3.connect(self.data_dir / "lanpad.db", check_same_thread=False)
         self._db.row_factory = sqlite3.Row
         with self._lock:
+            # Overwrite deleted data, so text replaced by its encrypted form (or a
+            # deleted card) doesn't linger in free pages of the database file.
+            self._db.execute("PRAGMA secure_delete = ON")
             self._db.executescript(SCHEMA)
-            have = {row["name"] for row in self._db.execute("PRAGMA table_info(cards)")}
-            for col, typ in _LATER_COLUMNS.items():
-                if col not in have:
-                    self._db.execute(f"ALTER TABLE cards ADD COLUMN {col} {typ}")
+            for table, columns in _LATER_COLUMNS.items():
+                have = {row["name"] for row in self._db.execute(f"PRAGMA table_info({table})")}
+                for col, typ in columns.items():
+                    if col not in have:
+                        self._db.execute(f"ALTER TABLE {table} ADD COLUMN {col} {typ}")
             self._db.commit()
 
     def close(self) -> None:
@@ -150,6 +183,9 @@ class Store:
         path: str | None = None,
         pin_salt: str | None = None,
         pin_hash: str | None = None,
+        key_salt: str | None = None,
+        wrapped_key: str | None = None,
+        sealed: str | None = None,
     ) -> Card:
         if kind not in KINDS:
             raise ValueError(f"unknown kind: {kind}")
@@ -167,14 +203,15 @@ class Store:
             path=path,
             pin_salt=pin_salt,
             pin_hash=pin_hash,
+            key_salt=key_salt,
+            wrapped_key=wrapped_key,
+            sealed=sealed,
         )
+        fields = card.to_dict()
         with self._lock:
             self._db.execute(
-                "INSERT INTO cards (id, pad_id, kind, created_at, sender_id, sender_name, text,"
-                " file_name, mime, size, path, pin_salt, pin_hash) VALUES (:id, :pad_id, :kind,"
-                " :created_at, :sender_id, :sender_name, :text, :file_name, :mime, :size, :path,"
-                " :pin_salt, :pin_hash)",
-                card.to_dict(),
+                f"INSERT INTO cards ({', '.join(fields)}) VALUES ({', '.join(':' + k for k in fields)})",
+                fields,
             )
             self._db.commit()
         return card
@@ -189,6 +226,21 @@ class Store:
                 (pad_id, limit),
             ).fetchall()
         return [Card(**dict(row)) for row in rows]
+
+    def cards_in_pad(self, pad_id: str) -> list[Card]:
+        with self._lock:
+            rows = self._db.execute("SELECT * FROM cards WHERE pad_id = ?", (pad_id,)).fetchall()
+        return [Card(**dict(row)) for row in rows]
+
+    def update_card(self, card_id: str, **fields) -> None:
+        """Set columns of one card (used when a card is encrypted or decrypted)."""
+        bad = set(fields) - set(Card.__dataclass_fields__) - {"id"}
+        if bad or "id" in fields:
+            raise ValueError(f"can't update {sorted(bad) or 'id'}")
+        sets = ", ".join(f"{k} = :{k}" for k in fields)
+        with self._lock:
+            self._db.execute(f"UPDATE cards SET {sets} WHERE id = :id", {**fields, "id": card_id})
+            self._db.commit()
 
     def get_card(self, card_id: str) -> Card | None:
         with self._lock:
@@ -209,17 +261,25 @@ class Store:
     # ---------- Pads ----------
 
     def add_pad(
-        self, *, name: str, creator_id: str, pin_salt: str | None = None, pin_hash: str | None = None
+        self,
+        *,
+        name: str,
+        creator_id: str,
+        pin_salt: str | None = None,
+        pin_hash: str | None = None,
+        key_salt: str | None = None,
+        wrapped_key: str | None = None,
+        pad_id: str | None = None,
     ) -> Pad:
         pad = Pad(
-            id=new_id(), name=name, created_at=time.time(), creator_id=creator_id,
-            pin_salt=pin_salt, pin_hash=pin_hash,
+            id=pad_id or new_id(), name=name, created_at=time.time(), creator_id=creator_id,
+            pin_salt=pin_salt, pin_hash=pin_hash, key_salt=key_salt, wrapped_key=wrapped_key,
         )
+        fields = asdict(pad)
         with self._lock:
             self._db.execute(
-                "INSERT INTO pads (id, name, created_at, creator_id, pin_salt, pin_hash)"
-                " VALUES (:id, :name, :created_at, :creator_id, :pin_salt, :pin_hash)",
-                asdict(pad),
+                f"INSERT INTO pads ({', '.join(fields)}) VALUES ({', '.join(':' + k for k in fields)})",
+                fields,
             )
             self._db.commit()
         return pad
@@ -236,14 +296,16 @@ class Store:
             rows = self._db.execute("SELECT * FROM pads ORDER BY lower(name), created_at").fetchall()
         return [MAIN] + [Pad(**dict(row)) for row in rows]
 
-    def update_pad(self, pad_id: str, *, name: str | None = None, pin: tuple[str | None, str | None] | None = None) -> Pad | None:
-        """Rename and/or set the PIN. pin=(salt, hash); (None, None) removes it."""
-        with self._lock:
-            if name is not None:
-                self._db.execute("UPDATE pads SET name = ? WHERE id = ?", (name, pad_id))
-            if pin is not None:
-                self._db.execute("UPDATE pads SET pin_salt = ?, pin_hash = ? WHERE id = ?", (*pin, pad_id))
-            self._db.commit()
+    def update_pad(self, pad_id: str, **fields) -> Pad | None:
+        """Set columns of one pad: name, pin_salt, pin_hash, key_salt, wrapped_key."""
+        allowed = {"name", "pin_salt", "pin_hash", "key_salt", "wrapped_key"}
+        if set(fields) - allowed:
+            raise ValueError(f"can't update {sorted(set(fields) - allowed)}")
+        if fields:
+            sets = ", ".join(f"{k} = :{k}" for k in fields)
+            with self._lock:
+                self._db.execute(f"UPDATE pads SET {sets} WHERE id = :id", {**fields, "id": pad_id})
+                self._db.commit()
         return self.get_pad(pad_id)
 
     def delete_pad(self, pad_id: str) -> bool:

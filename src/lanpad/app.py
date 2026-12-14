@@ -11,17 +11,22 @@ import unicodedata
 from contextlib import asynccontextmanager
 from importlib import resources
 from pathlib import Path
+from urllib.parse import quote
 
 import segno
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile, WebSocket, WebSocketDisconnect
-from fastapi.responses import FileResponse, JSONResponse, Response
+from fastapi.concurrency import run_in_threadpool
+from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
 from lanpad import __version__
 from lanpad.detect import looks_like_markdown
 from lanpad.hub import Client, Hub
-from lanpad.security import PIN_RULE, FailureLimiter, Tokens, hash_pin, valid_pin, verify_pin
-from lanpad.store import FILE_KINDS, KINDS, MAIN_PAD, Card, Pad, Store, new_id
+from lanpad import crypto
+from lanpad.security import PIN_RULE, FailureLimiter, Tokens, valid_pin, verify_pin
+from lanpad.store import FILE_KINDS, KINDS, MAIN_PAD, SEALED_BY_CARD, SEALED_BY_PAD, Card, Pad, Store, new_id
+from lanpad.vault import ENCRYPTED_EXT, Vault, safe_ext
+from lanpad.vault import file_aad as vault_file_aad
 
 MAX_TEXT_CHARS = 1_000_000
 DEFAULT_MAX_FILE_BYTES = 1024**3  # 1 GB
@@ -59,16 +64,19 @@ def clean_file_name(name: str | None) -> str:
     return name[:200] or "file"
 
 
-def safe_ext(name: str) -> str:
-    ext = Path(name).suffix.lower()
-    return ext if re.fullmatch(r"\.[a-z0-9]{1,10}", ext) else ""
-
-
 def clean_pad_name(name: str | None) -> str:
     name = " ".join((name or "").split())[:MAX_PAD_NAME_CHARS]
     if not name:
         raise HTTPException(400, "pad name is empty")
     return name
+
+
+def content_disposition(kind: str, filename: str) -> str:
+    """Same format as Starlette's FileResponse."""
+    quoted = quote(filename)
+    if quoted != filename:
+        return f"{kind}; filename*=utf-8''{quoted}"
+    return f'{kind}; filename="{filename}"'
 
 
 def check_new_pin(pin: str | None) -> str | None:
@@ -86,47 +94,24 @@ def create_app(
     join_pin: str | None = None,
     share_urls: list[str] | None = None,
     name_url: str | None = None,
+    ca_cert: Path | None = None,
 ) -> FastAPI:
     if join_pin is not None and not valid_pin(join_pin):
         raise ValueError(PIN_RULE)
     store = Store(data_dir)
     tokens = Tokens(data_dir)
+    vault = Vault(store, tokens)
     limiter = FailureLimiter()
     hub = Hub()
 
-    # ---------- Token scopes ----------
-    # A scope includes the PIN hash, so changing a PIN invalidates old tokens.
     def join_scope() -> str:
         return f"join:{join_pin}"
-
-    def pad_scope(pad: Pad) -> str:
-        return f"pad:{pad.id}:{pad.pin_hash}"
-
-    def pad_owner_scope(pad: Pad) -> str:
-        return f"padowner:{pad.id}"
-
-    def card_scope(card: Card) -> str:
-        return f"card:{card.id}:{card.pin_hash}"
-
-    def card_owner_scope(card: Card) -> str:
-        return f"cardowner:{card.id}"
 
     def joined(cookie: str | None) -> bool:
         return join_pin is None or tokens.check(cookie, join_scope())
 
     def can_open_pad(pad: Pad, token: str | None) -> bool:
-        return (
-            not pad.locked
-            or tokens.check(token, pad_scope(pad))
-            or tokens.check(token, pad_owner_scope(pad))
-        )
-
-    def can_open_card(card: Card, token: str | None) -> bool:
-        return (
-            not card.locked
-            or tokens.check(token, card_scope(card))
-            or tokens.check(token, card_owner_scope(card))
-        )
+        return vault.pad_access(pad, token)[0]
 
     def pad_token(request: Request) -> str | None:
         return request.headers.get("x-pad-token") or request.query_params.get("pt")
@@ -134,26 +119,29 @@ def create_app(
     def card_token(request: Request) -> str | None:
         return request.headers.get("x-card-token") or request.query_params.get("ct")
 
-    def open_pad(pad_id: str, request: Request) -> Pad:
+    def open_pad(pad_id: str, request: Request) -> tuple[Pad, bytes | None]:
+        """The pad and its content key (None for public pads), or 403/404."""
         pad = store.get_pad(pad_id)
         if pad is None:
             raise HTTPException(404, "pad not found")
-        if not can_open_pad(pad, pad_token(request)):
+        ok, key = vault.pad_access(pad, pad_token(request))
+        if not ok:
             raise HTTPException(403, "this pad is locked")
-        return pad
+        return pad, key
 
-    def open_card(card_id: str, request: Request) -> Card:
+    def open_card(card_id: str, request: Request) -> tuple[Card, bytes | None]:
+        """The card (as stored) and its pad's content key."""
         card = store.get_card(card_id)
         if card is None:
             raise HTTPException(404, "card not found")
-        open_pad(card.pad_id, request)
-        return card
+        _, key = open_pad(card.pad_id, request)
+        return card, key
 
     def owned_pad(pad_id: str, request: Request) -> Pad:
         pad = store.get_pad(pad_id)
         if pad is None or pad.id == MAIN_PAD:
             raise HTTPException(404, "pad not found")
-        if not tokens.check(request.headers.get("x-owner-token"), pad_owner_scope(pad)):
+        if not tokens.check(request.headers.get("x-owner-token"), vault.pad_owner_scope(pad)):
             raise HTTPException(403, "only the device that created this pad can change it")
         return pad
 
@@ -206,6 +194,17 @@ def create_app(
     def index() -> FileResponse:
         return FileResponse(STATIC_DIR / "index.html", headers={"Cache-Control": "no-cache"})
 
+    @app.get("/lanpad-ca.crt", include_in_schema=False)
+    def ca_certificate() -> Response:
+        # Public by design: devices download it to trust this host's HTTPS.
+        if ca_cert is None or not Path(ca_cert).is_file():
+            raise HTTPException(404, "this host doesn't use LAN Pad's own certificate")
+        return Response(
+            Path(ca_cert).read_bytes(),
+            media_type="application/x-x509-ca-cert",
+            headers={"Content-Disposition": 'attachment; filename="lanpad-ca.crt"'},
+        )
+
     @app.get("/api/info")
     def info(request: Request) -> dict:
         return {
@@ -217,6 +216,7 @@ def create_app(
             # Addresses other devices can use; the page shows them with a QR code.
             "share_urls": list(share_urls or []),
             "name_url": name_url,
+            "ca_url": "/lanpad-ca.crt" if ca_cert else None,
         }
 
     @app.get("/api/qr.svg")
@@ -254,23 +254,38 @@ def create_app(
     async def create_pad(name: str = Form(...), creator_id: str = Form(...), pin: str = Form("")) -> dict:
         name = clean_pad_name(name)
         pin = check_new_pin(pin)
-        salt, digest = hash_pin(pin) if pin else (None, None)
-        pad = store.add_pad(name=name, creator_id=clean_device_id(creator_id), pin_salt=salt, pin_hash=digest)
+        creator_id = clean_device_id(creator_id)
+        pad, key = await run_in_threadpool(vault.new_pad, name=name, creator_id=creator_id, pin=pin)
         await hub.broadcast({"type": "pads.changed"})
         return {
             "pad": pad.public(),
-            "token": tokens.issue(pad_scope(pad)),
-            "owner_token": tokens.issue(pad_owner_scope(pad)),
+            "token": vault.pad_token(pad, key),
+            # Only lets this device rename, re-PIN or delete the pad; reading it needs `token`.
+            "owner_token": tokens.issue(vault.pad_owner_scope(pad)),
         }
 
+    async def drop_stale_subscribers(pad: Pad) -> None:
+        """Devices whose token no longer opens `pad` lose its live updates."""
+        for c in list(hub.clients):
+            if c.pad_id == pad.id and not can_open_pad(pad, c.pad_token):
+                c.pad_id = None
+                await hub.send(c, {"type": "pad.locked", "pad": pad.id})
+
     @app.post("/api/pads/{pad_id}/join")
-    def join_pad(pad_id: str, request: Request, pin: str = Form("")) -> dict:
+    async def join_pad(pad_id: str, request: Request, pin: str = Form("")) -> dict:
         pad = store.get_pad(pad_id)
         if pad is None:
             raise HTTPException(404, "pad not found")
-        if pad.locked:
-            try_pin(request, f"pad:{pad.id}", pin, pad.pin_salt, pad.pin_hash)
-        return {"pad": pad.public(), "token": tokens.issue(pad_scope(pad))}
+        if not pad.locked:
+            return {"pad": pad.public(), "token": vault.pad_token(pad, None)}
+        await run_in_threadpool(try_pin, request, f"pad:{pad.id}", pin, pad.pin_salt, pad.pin_hash)
+        was_encrypted = pad.encrypted
+        pad, key = await run_in_threadpool(vault.open_pad_with_pin, pad, pin)
+        if not was_encrypted:
+            # The first PIN entry since encryption was added encrypts the pad. Other
+            # devices then need a token with its key, so they enter the PIN once more.
+            await drop_stale_subscribers(pad)
+        return {"pad": pad.public(), "token": vault.pad_token(pad, key)}
 
     @app.patch("/api/pads/{pad_id}")
     async def update_pad(
@@ -281,20 +296,26 @@ def create_app(
         remove_pin: bool = Form(False),
     ) -> dict:
         pad = owned_pad(pad_id, request)
-        new_pin = None
-        if remove_pin:
-            new_pin = (None, None)
-        elif pin:
-            new_pin = hash_pin(check_new_pin(pin))
-        pad = store.update_pad(pad.id, name=clean_pad_name(name) if name is not None else None, pin=new_pin)
-        if new_pin is not None:
-            # Devices that joined with the old PIN lose live updates for this pad.
-            for c in list(hub.clients):
-                if c.pad_id == pad.id and not can_open_pad(pad, c.pad_token):
-                    c.pad_id = None
-                    await hub.send(c, {"type": "pad.locked", "pad": pad.id})
+        new_pin = check_new_pin(pin) if pin and not remove_pin else None
+        _, key = vault.pad_access(pad, pad_token(request))
+        if (remove_pin or new_pin) and pad.encrypted and key is None:
+            # The pad's key is needed to re-lock or decrypt it; only a device that
+            # entered the PIN (or created the pad) holds it.
+            raise HTTPException(403, "open this pad with its PIN first")
+        if name is not None:
+            pad = store.update_pad(pad.id, name=clean_pad_name(name))
+        if remove_pin and pad.locked:
+            pad = await run_in_threadpool(vault.unlock_pad, pad, key)
+        elif new_pin and pad.encrypted:
+            pad = await run_in_threadpool(vault.change_pad_pin, pad, key, new_pin)
+        elif new_pin:
+            pad, key = await run_in_threadpool(vault.lock_pad, pad, new_pin)
+        if remove_pin or new_pin:
+            await drop_stale_subscribers(pad)
+        if not pad.locked:
+            key = None
         await hub.broadcast({"type": "pads.changed"})
-        return {"pad": pad.public(), "token": tokens.issue(pad_scope(pad))}
+        return {"pad": pad.public(), "token": vault.pad_token(pad, key)}
 
     @app.delete("/api/pads/{pad_id}", status_code=204)
     async def delete_pad(pad_id: str, request: Request) -> None:
@@ -307,9 +328,9 @@ def create_app(
 
     @app.get("/api/cards")
     def list_cards(request: Request, pad: str = MAIN_PAD, limit: int = 200) -> dict:
-        open_pad(pad, request)
+        _, key = open_pad(pad, request)
         limit = max(1, min(limit, 500))
-        return {"cards": [c.public() for c in store.list_cards(pad, limit)]}
+        return {"cards": [vault.view(c, key).public() for c in store.list_cards(pad, limit)]}
 
     @app.post("/api/cards", status_code=201)
     async def create_card(
@@ -322,24 +343,32 @@ def create_app(
         pin: str = Form(""),
         file: UploadFile | None = File(None),
     ) -> dict:
-        open_pad(pad, request)
+        _, pad_key = open_pad(pad, request)
         sender_id = clean_device_id(sender_id)
         sender_name = clean_name(sender_name)
         pin = check_new_pin(pin)
-        salt, digest = hash_pin(pin) if pin else (None, None)
-        lock = {"pin_salt": salt, "pin_hash": digest}
-        if file is not None:
-            card = await _save_file_card(file, sender_id, sender_name, pad, request, lock)
+        card_id = new_id()
+        # A card with its own PIN is encrypted with its own key; any other card in
+        # a PIN pad with the pad's key; cards in public pads are stored as they are.
+        if pin:
+            lock, key = await run_in_threadpool(vault.new_card_lock, card_id, pin)
+            lock["sealed"] = SEALED_BY_CARD
         else:
-            card = _save_text_card(text, kind, sender_id, sender_name, pad, lock)
+            key = pad_key
+            lock = {"sealed": SEALED_BY_PAD if pad_key else None}
+        if file is not None:
+            card = await _save_file_card(file, card_id, sender_id, sender_name, pad, request, lock, key)
+        else:
+            card = _save_text_card(text, kind, card_id, sender_id, sender_name, pad, lock, key)
+        card = vault.view(card, pad_key, key)
         await hub.broadcast({"type": "card.created", "card": card.public()}, pad_id=pad)
         result = card.public(unlocked=True)
         if card.locked:
-            result["token"] = tokens.issue(card_scope(card))
-            result["owner_token"] = tokens.issue(card_owner_scope(card))
+            result["token"] = tokens.issue(vault.card_scope(card), key)
+            result["owner_token"] = tokens.issue(vault.card_owner_scope(card), key)
         return result
 
-    def _save_text_card(text, kind, sender_id, sender_name, pad, lock):
+    def _save_text_card(text, kind, card_id, sender_id, sender_name, pad, lock, key):
         if text is None or not text.strip():
             raise HTTPException(400, "text is empty")
         if len(text) > MAX_TEXT_CHARS:
@@ -349,10 +378,11 @@ def create_app(
         if kind not in KINDS or kind in FILE_KINDS:
             raise HTTPException(400, "kind must be text or markdown")
         return store.add_card(
-            kind=kind, text=text, sender_id=sender_id, sender_name=sender_name, pad_id=pad, **lock
+            card_id=card_id, kind=kind, sender_id=sender_id, sender_name=sender_name, pad_id=pad,
+            **vault.seal_fields(card_id, key, text=text), **lock,
         )
 
-    async def _save_file_card(file: UploadFile, sender_id, sender_name, pad, request: Request, lock):
+    async def _save_file_card(file: UploadFile, card_id, sender_id, sender_name, pad, request: Request, lock, key):
         declared = int(request.headers.get("content-length") or 0)
         if declared > max_file_bytes + CHUNK:
             raise HTTPException(413, f"files are limited to {max_file_bytes // (1024 * 1024)} MB")
@@ -360,17 +390,19 @@ def create_app(
         mime = (file.content_type or "").split(";")[0].strip().lower()
         if not mime or mime == "application/octet-stream":
             mime = mimetypes.guess_type(name)[0] or "application/octet-stream"
-        card_id = new_id()
-        rel = f"{card_id}{safe_ext(name)}"
+        rel = f"{card_id}{ENCRYPTED_EXT if key else safe_ext(name)}"
         dest = store.files_dir / rel
         size = 0
         try:
             with dest.open("wb") as out:
+                sealer = crypto.FileSealer(out, key, vault_file_aad(card_id)) if key else None
                 while chunk := await file.read(CHUNK):
                     size += len(chunk)
                     if size > max_file_bytes:
                         raise HTTPException(413, f"files are limited to {max_file_bytes // (1024 * 1024)} MB")
-                    out.write(chunk)
+                    (sealer or out).write(chunk)
+                if sealer:
+                    sealer.close()
             if size == 0:
                 raise HTTPException(400, "file is empty")
             return store.add_card(
@@ -379,10 +411,9 @@ def create_app(
                 sender_id=sender_id,
                 sender_name=sender_name,
                 pad_id=pad,
-                file_name=name,
-                mime=mime,
                 size=size,
                 path=rel,
+                **vault.seal_fields(card_id, key, file_name=name, mime=mime),
                 **lock,
             )
         except BaseException:
@@ -393,34 +424,62 @@ def create_app(
 
     @app.post("/api/cards/{card_id}/unlock")
     def unlock_card(card_id: str, request: Request, pin: str = Form(""), owner: str = Form("")) -> dict:
-        card = open_card(card_id, request)
+        card, pad_key = open_card(card_id, request)
         if not card.locked:
-            return {"card": card.public(unlocked=True), "token": None}
-        if not tokens.check(owner, card_owner_scope(card)):
+            return {"card": vault.view(card, pad_key).public(unlocked=True), "token": None}
+        result: dict = {}
+        owner_ok = vault.can_open_card(card, owner) and tokens.check(owner, vault.card_owner_scope(card))
+        # With a PIN, a card from before encryption is encrypted now, even for its creator.
+        if owner_ok and (card.encrypted_alone or not pin):
+            key = vault.card_key(card, owner)
+        else:
             try_pin(request, f"card:{card.id}", pin, card.pin_salt, card.pin_hash)
-        return {"card": card.public(unlocked=True), "token": tokens.issue(card_scope(card))}
+            had_owner = tokens.check(owner, vault.card_owner_scope(card))
+            card, key = vault.open_card_with_pin(card, pin, pad_key)
+            if had_owner:
+                # The creator's token from before encryption: give it the key too.
+                result["owner_token"] = tokens.issue(vault.card_owner_scope(card), key)
+        result["card"] = vault.view(card, pad_key, key).public(unlocked=True)
+        result["token"] = tokens.issue(vault.card_scope(card), key)
+        return result
 
     @app.get("/api/cards/{card_id}/content")
-    def card_content(card_id: str, request: Request, download: bool = False) -> FileResponse:
-        card = open_card(card_id, request)
-        if not can_open_card(card, card_token(request)):
+    def card_content(card_id: str, request: Request, download: bool = False) -> Response:
+        card, pad_key = open_card(card_id, request)
+        ct = card_token(request)
+        if not vault.can_open_card(card, ct):
             raise HTTPException(403, "this card is locked")
         path = store.file_path(card)
         if path is None or not path.is_file():
             raise HTTPException(404, "file not found")
+        card_key = vault.card_key(card, ct)
+        view = vault.view(card, pad_key, card_key)
         inline = card.kind == "image" and not download
-        return FileResponse(
-            path,
-            media_type=card.mime or "application/octet-stream",
-            filename=card.file_name,
-            content_disposition_type="inline" if inline else "attachment",
-            headers=FILE_HEADERS,
+        if not card.sealed:
+            return FileResponse(
+                path,
+                media_type=card.mime or "application/octet-stream",
+                filename=card.file_name,
+                content_disposition_type="inline" if inline else "attachment",
+                headers=FILE_HEADERS,
+            )
+        headers = {
+            **FILE_HEADERS,
+            "Content-Disposition": content_disposition("inline" if inline else "attachment", view.file_name or "file"),
+            "Cache-Control": "no-store",
+        }
+        if view.size is not None:
+            headers["Content-Length"] = str(view.size)
+        return StreamingResponse(
+            vault.content(card, pad_key, card_key),
+            media_type=view.mime or "application/octet-stream",
+            headers=headers,
         )
 
     @app.delete("/api/cards/{card_id}", status_code=204)
     async def delete_card(card_id: str, request: Request) -> None:
-        card = open_card(card_id, request)
-        if not can_open_card(card, card_token(request) or request.headers.get("x-owner-token")):
+        card, _ = open_card(card_id, request)
+        if not vault.can_open_card(card, card_token(request) or request.headers.get("x-owner-token")):
             raise HTTPException(403, "enter this card's PIN to delete it")
         if not store.delete_card(card_id):
             raise HTTPException(404, "card not found")

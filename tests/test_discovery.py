@@ -36,7 +36,8 @@ def test_announcer_without_addresses_does_nothing():
 
 def test_announcer_start_and_close_never_raise():
     a = Announcer(8765, ["127.0.0.1"], hostname="lanpad-test")
-    assert a.url == "http://lanpad-test.local:8765"
+    assert a.url == "https://lanpad-test.local:8765"
+    assert Announcer(8765, ["127.0.0.1"], hostname="x", https=False).url == "http://x.local:8765"
     assert a.start() in (True, False)  # False on networks without multicast
     a.close()
     a.close()

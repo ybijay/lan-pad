@@ -129,6 +129,7 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
 .qr-url code { font-family: var(--mono); font-size: 14px; background: var(--surface-2); padding: 6px 10px; border-radius: 8px; overflow-wrap: anywhere; }
 .qr-more { font-size: 13px; margin-top: 10px !important; }
 .qr-more code { font-family: var(--mono); }
+.qr-more a { color: var(--accent); }
 .autosave {
   display: flex; align-items: center; gap: 8px; border: 1px solid var(--border); background: var(--surface);
   padding: 6px 10px 6px 12px; border-radius: 99px; font-size: 13px; font-weight: 550; color: var(--muted);
